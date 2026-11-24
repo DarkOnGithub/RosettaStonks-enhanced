@@ -1,11 +1,15 @@
+html,
+body {
+  margin: 0;
+}
+
 html {
   background-color: rgb(30, 30, 30);
 }
 
 #root {
   width: 520px;
-  height: 700px;
-  max-height: 90vh;
+  height: 600px;
   display: grid;
   grid-template:
     "err err" auto
@@ -15,7 +19,7 @@ html {
     "diag diag" minmax(0, 1fr)
     "ext ext" 40px
     / 1fr 1fr;
-  overflow: hidden;
+  overflow: auto;
 }
 
 .error-banner {
@@ -116,7 +120,7 @@ p.warning-form {
   font-style: italic;
 }
 
-div.extra-bar {
+.extra-bar {
   grid-area: ext;
   display: flex;
   align-items: center;

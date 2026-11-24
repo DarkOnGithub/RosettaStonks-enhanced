@@ -4,6 +4,7 @@
 
 - Add passive Foundations request diagnostics, session-only timing summaries,
   manual activity estimates, and JSON/CSV export.
+- Fix popup sizing and grid placement to keep controls and diagnostics visible.
 
 ## v3.0.4
 

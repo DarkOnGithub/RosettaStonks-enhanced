@@ -58,7 +58,11 @@ export default function TimeForm({
   const showError = touched && minutes <= 0;
 
   if (!available) {
-    return <MissingFeatureBanner message="Add Time feature is unavailable" />;
+    return (
+      <div className="time-form">
+        <MissingFeatureBanner message="Add Time feature is unavailable" />
+      </div>
+    );
   }
 
   return (

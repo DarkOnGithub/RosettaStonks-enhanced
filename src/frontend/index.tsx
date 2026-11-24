@@ -35,6 +35,7 @@ function App(): JSX.Element {
         <button onClick={onClearCache}>clear cache</button>
       </div>
       <iframe
+        className="extra-bar"
         src="https://ghbtns.com/github-btn.html?user=m1dugh&repo=rosettatonks&type=star&count=true&size=large"
         frameborder="0"
         scrolling="0"
