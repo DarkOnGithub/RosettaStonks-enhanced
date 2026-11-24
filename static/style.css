@@ -3,16 +3,19 @@ html {
 }
 
 #root {
-  width: 320px;
-  height: 400px;
+  width: 520px;
+  height: 700px;
+  max-height: 90vh;
   display: grid;
   grid-template:
-    "err err err err" 1fr
-    "top top top top" 3fr
-    "tim tim tim tim" 2fr
-    "val val cle cle" 2fr
-    "ext ext ext ext" 40px
-    / 1fr 1fr 1fr 1fr;
+    "err err" auto
+    "top top" 60px
+    "tim tim" auto
+    "val cle" auto
+    "diag diag" minmax(0, 1fr)
+    "ext ext" 40px
+    / 1fr 1fr;
+  overflow: hidden;
 }
 
 .error-banner {
@@ -118,4 +121,68 @@ div.extra-bar {
   display: flex;
   align-items: center;
   justify-content: space-around;
+}
+
+.diagnostics {
+  grid-area: diag;
+  min-height: 0;
+  padding: 0 10px 10px;
+  overflow-y: auto;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+.diagnostics-heading,
+.diagnostics-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diagnostics-heading {
+  justify-content: space-between;
+}
+
+.diagnostics h2 {
+  margin: 8px 0;
+}
+
+.diagnostics h3 {
+  margin: 12px 0 6px;
+}
+
+.diagnostics-note {
+  color: #ccc;
+  font-size: 12px;
+}
+
+.diagnostics-error {
+  color: #ff8080;
+}
+
+.diagnostics-actions button {
+  padding: 6px 8px;
+}
+
+.diagnostics input[type="number"] {
+  box-sizing: border-box;
+  width: 76px;
+}
+
+.diagnostics-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.diagnostics table {
+  border-collapse: collapse;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.diagnostics th,
+.diagnostics td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #555;
+  text-align: left;
 }

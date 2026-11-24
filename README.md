@@ -150,6 +150,24 @@ validate lesson again until it works. It should work after 3/4 times maximum.
 
 Right now, the validate lesson feature is not available on rosetta stonks.
 
+## Tracking diagnostics
+
+The popup records a bounded, session-only log of normal Foundations
+`path_scores` and `path_step_scores` requests. It shows request timestamps,
+activity/step IDs when present, observed `delta_time`, score fields available in
+the request, and HTTP status. It also provides per-activity observed totals and
+JSON/CSV exports.
+
+This dashboard is passive: it does not click exercise controls, submit
+answers, modify or replay requests, or change completion, score, or timing
+records. Per-activity estimates are optional session-only manual entries; the
+dashboard does not auto-detect curriculum `timeEstimate`, response `total_time`,
+or Usage Report totals. The existing Add Time and Validate Lesson controls are
+separate features.
+
+The log keeps at most 200 request records in extension session storage. Use
+**Clear log** to remove only diagnostics data.
+
 ## Building the application
 
 ### Building the worker

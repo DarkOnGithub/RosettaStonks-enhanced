@@ -4,6 +4,7 @@ import TimeForm from "./components/TimeForm.tsx";
 import ValidateForm from "./components/ValidateForm.tsx";
 import { getService, Service } from "./service.ts";
 import ErrorBanner from "./components/ErrorBanner.tsx";
+import DiagnosticsPanel from "./components/DiagnosticsPanel.tsx";
 
 function App(): JSX.Element {
   const [service, setService] = useState<Service | null>(null);
@@ -29,6 +30,7 @@ function App(): JSX.Element {
           <ValidateForm service={service} onError={setError} />
         </>
       )}
+      <DiagnosticsPanel />
       <div className="clear-cache">
         <button onClick={onClearCache}>clear cache</button>
       </div>

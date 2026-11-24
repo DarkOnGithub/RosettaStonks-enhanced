@@ -8,7 +8,12 @@ import {
   FluencyBuilderTimeRequestKey,
 } from "../lib/env.ts";
 
-import { Request } from "../lib/request.ts";
+import {
+  createTrackingEvent,
+  TrackingDiagnosticsStorageKey,
+  upsertTrackingEvent,
+} from "../lib/diagnostics.ts";
+import type { TrackingEvent } from "../lib/diagnostics.ts";
 
 interface BeforeSendRequestRequest {
   requestId: string;
@@ -149,7 +154,96 @@ function setupRequestListeners(
   );
 }
 
+interface TrackingRequestDetails {
+  requestId: string;
+  url: string;
+  method: string;
+  tabId: number;
+  timeStamp?: number;
+  requestBody?: {
+    raw?: Array<{ bytes?: ArrayBuffer }>;
+  };
+  statusCode?: number;
+  error?: string;
+}
+
+function setupDiagnosticsListeners(): void {
+  const pending = new Map<string, TrackingEvent>();
+  let writes = Promise.resolve();
+
+  const persist = (event: TrackingEvent): void => {
+    writes = writes.then(async () => {
+      const stored = await browser.storage.session.get(
+        TrackingDiagnosticsStorageKey,
+      );
+      const events = stored[TrackingDiagnosticsStorageKey];
+      await browser.storage.session.set({
+        [TrackingDiagnosticsStorageKey]: upsertTrackingEvent(
+          Array.isArray(events) ? events : [],
+          event,
+        ),
+      });
+    }).catch((error: unknown) => {
+      console.error("Unable to store tracking diagnostics", error);
+    });
+  };
+
+  browser.webRequest.onBeforeRequest.addListener(
+    (details: TrackingRequestDetails) => {
+      if (typeof details.tabId !== "number" || details.tabId < 0) return;
+
+      const bytes = details.requestBody?.raw?.find(
+        (part: { bytes?: ArrayBuffer }) => part.bytes,
+      )?.bytes;
+      const body = bytes ? new TextDecoder().decode(bytes) : null;
+      const event = createTrackingEvent({
+        requestId: details.requestId,
+        url: details.url,
+        method: details.method,
+        timestamp: details.timeStamp ?? Date.now(),
+        body,
+      });
+      if (event === null) return;
+
+      pending.set(event.requestId, event);
+      persist(event);
+    },
+    FoundationsRequestFilter,
+    BeforeSendRequestParams,
+  );
+
+  const finishRequest = (
+    details: TrackingRequestDetails,
+    status: "completed" | "failed",
+    responseStatus: number | null,
+    error: string | null,
+  ): void => {
+    const event = pending.get(details.requestId);
+    if (event === undefined) return;
+
+    persist({
+      ...event,
+      status,
+      responseStatus,
+      error,
+    });
+    pending.delete(details.requestId);
+  };
+
+  browser.webRequest.onCompleted.addListener(
+    (details: TrackingRequestDetails) =>
+      finishRequest(details, "completed", details.statusCode ?? null, null),
+    FoundationsRequestFilter,
+  );
+  browser.webRequest.onErrorOccurred.addListener(
+    (details: TrackingRequestDetails) =>
+      finishRequest(details, "failed", null, details.error ?? null),
+    FoundationsRequestFilter,
+  );
+}
+
 export function setupListeners(): void {
+  setupDiagnosticsListeners();
   setupRequestListeners(FoundationsRequestFilter, [
     foundationsTimeRequest,
     foundationsCourseRequest,

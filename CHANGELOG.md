@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add passive Foundations request diagnostics, session-only timing summaries,
+  manual activity estimates, and JSON/CSV export.
+
 ## v3.0.4
 
 Fixing a serialization bug in chrome-based browsers.
