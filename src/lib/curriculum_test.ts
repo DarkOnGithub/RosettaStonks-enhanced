@@ -47,4 +47,8 @@ Deno.test("creates deterministic distinct activity keys", () => {
     key !== createActivityKey("course", "Unit 1", "Lesson 2", 3, "Farewells"),
     "activity title should distinguish keys",
   );
+  assert(
+    key !== createActivityKey("course", "Unit 2", "Lesson 2", 3, "Greetings"),
+    "unit should distinguish keys",
+  );
 });

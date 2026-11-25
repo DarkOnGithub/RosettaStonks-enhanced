@@ -104,25 +104,24 @@ async function scanCurrentTab(): Promise<PageReadResult> {
         }
 
         function unitLabel(selected: HTMLElement): string {
-          const wrapper = selected.closest(
-            '[data-qa*="unit" i], [data-testid*="unit" i], [class*="unit" i]',
+          const wrapper = selected.closest('[data-qa="course-menu-container"]') ??
+            selected.closest('[class*="UnitWrapper" i]');
+          const number = wrapper?.querySelector<HTMLElement>(
+            '[data-qa="unit_number"]',
           );
-          if (wrapper !== null) {
-            const label = firstLine(
-              (wrapper as HTMLElement).innerText || wrapper.textContent || "",
-            );
-            if (label.length > 0) return label;
-          }
-
-          const activeUnit = document.querySelector<HTMLElement>(
-            '[data-qa*="unit" i][aria-selected="true"], [data-testid*="unit" i][aria-selected="true"], [class*="unit" i][aria-selected="true"]',
+          const title = wrapper?.querySelector<HTMLElement>(
+            '[data-qa$="Title" i]',
           );
-          if (activeUnit !== null) {
-            const label = firstLine(activeUnit.innerText || activeUnit.textContent || "");
-            if (label.length > 0) return label;
+          const numberText = number === null || number === undefined
+            ? ""
+            : firstLine(number.innerText || number.textContent || "");
+          const titleText = title === null || title === undefined
+            ? ""
+            : firstLine(title.innerText || title.textContent || "");
+          if (numberText.length > 0 && titleText.length > 0) {
+            return `${numberText} · ${titleText}`;
           }
-
-          return "";
+          return numberText || titleText;
         }
 
         const pageUrl = new URL(globalThis.location.href);
@@ -292,24 +291,23 @@ async function startActivity(activity: ActivityCard): Promise<StartResult> {
         const selectedLessonName = firstLine(
           selected.innerText || selected.textContent || "",
         );
-        const wrapper = selected.closest(
-          '[data-qa*="unit" i], [data-testid*="unit" i], [class*="unit" i]',
+        const unitWrapper = selected.closest('[data-qa="course-menu-container"]') ??
+          selected.closest('[class*="UnitWrapper" i]');
+        const unitNumber = unitWrapper?.querySelector<HTMLElement>(
+          '[data-qa="unit_number"]',
         );
-        let selectedUnitName = wrapper === null
+        const unitTitle = unitWrapper?.querySelector<HTMLElement>(
+          '[data-qa$="Title" i]',
+        );
+        const numberText = unitNumber === null || unitNumber === undefined
           ? ""
-          : firstLine(
-            (wrapper as HTMLElement).innerText || wrapper.textContent || "",
-          );
-        if (selectedUnitName.length === 0) {
-          const activeUnit = document.querySelector<HTMLElement>(
-            '[data-qa*="unit" i][aria-selected="true"], [data-testid*="unit" i][aria-selected="true"], [class*="unit" i][aria-selected="true"]',
-          );
-          if (activeUnit !== null) {
-            selectedUnitName = firstLine(
-              activeUnit.innerText || activeUnit.textContent || "",
-            );
-          }
-        }
+          : firstLine(unitNumber.innerText || unitNumber.textContent || "");
+        const titleText = unitTitle === null || unitTitle === undefined
+          ? ""
+          : firstLine(unitTitle.innerText || unitTitle.textContent || "");
+        const selectedUnitName = numberText.length > 0 && titleText.length > 0
+          ? `${numberText} · ${titleText}`
+          : numberText || titleText;
         if (
           selectedLessonName !== expectedLessonName ||
           selectedUnitName !== expectedUnitName
