@@ -11,6 +11,11 @@ const configs = {
     entryPoints: ["./src/worker/index.ts"],
     outfile: "./dist/worker.esm.js",
   },
+  pathScoreHook: {
+    entryPoints: ["./src/content/path_score_hook.ts"],
+    outfile: "./dist/path_score_hook.js",
+    format: "iife",
+  },
 };
 
 if (Deno.args.length != 1 || !Object.keys(configs).includes(Deno.args[0])) {

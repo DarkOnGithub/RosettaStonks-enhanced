@@ -9,6 +9,7 @@
   },
   "tasks": {
     "build:frontend": "deno run --allow-all scripts/package.ts frontend",
-    "build:worker": "deno run --allow-all scripts/package.ts worker"
+    "build:worker": "deno run --allow-all scripts/package.ts worker",
+    "build:path-score-hook": "deno run --allow-all scripts/package.ts pathScoreHook"
   }
 }

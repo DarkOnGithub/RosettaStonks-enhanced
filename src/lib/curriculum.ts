@@ -34,6 +34,14 @@ export function isValidManualMinutes(text: string): boolean {
     minutes >= ManualMinutesMin && minutes <= ManualMinutesMax;
 }
 
+export function createLessonKey(
+  courseId: string,
+  unitName: string,
+  lessonName: string,
+): string {
+  return `curriculum_lesson:${JSON.stringify([courseId, unitName, lessonName])}`;
+}
+
 export function createActivityKey(
   courseId: string,
   unitName: string,

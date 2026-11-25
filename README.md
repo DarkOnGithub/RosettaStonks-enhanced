@@ -150,23 +150,34 @@ validate lesson again until it works. It should work after 3/4 times maximum.
 
 Right now, the validate lesson feature is not available on rosetta stonks.
 
-## Tracking diagnostics
+## Tracking diagnostics and curriculum timing
 
-The popup records a bounded, session-only log of normal Foundations
-`path_scores` and `path_step_scores` requests. It shows request timestamps,
-activity/step IDs when present, observed `delta_time`, score fields available in
-the request, and HTTP status. It also provides per-activity observed totals and
-JSON/CSV exports.
+The popup records a bounded, session-only log of Foundations `path_scores` and
+`path_step_scores` requests, with timestamps, IDs when present, observed
+`delta_time`, scores, HTTP status, summaries, and JSON/CSV export.
 
-This dashboard is passive: it does not click exercise controls, submit
-answers, modify or replay requests, or change completion, score, or timing
-records. Per-activity estimates are optional session-only manual entries; the
-dashboard does not auto-detect curriculum `timeEstimate`, response `total_time`,
-or Usage Report totals. The existing Add Time and Validate Lesson controls are
-separate features.
+The curriculum panel lists activities in the selected lesson and reads their
+visible recommended times. Enter and validate whole-minute estimates where a
+time is missing. Scanning and starting remain explicit user actions; the
+extension does not answer exercises or start them automatically.
 
-The log keeps at most 200 request records in extension session storage. Use
-**Clear log** to remove only diagnostics data.
+Timing payload modification is off by default. When enabled, every available
+activity needs a recommended or manual estimate. Each explicit **Start**
+assigns that activity the lesson's estimated total divided equally among
+available activities, varied independently by ±5%. The page hook keeps the
+latest `path_score` body for that activity, changes only `delta_time`, and
+sends at most one request when the activity is left, if any score update was
+generated. Later `path_score` requests for
+the same activity in that tab session are suppressed; `path_step_scores` are
+unchanged. While a request is queued, the page receives an empty synthetic 200
+response. The popup counter reports modified `delta_time` requests sent through
+the selected lesson. Disabling the option flushes a queued request unchanged;
+later activities pass through normally.
+
+This changes timing data stored by Rosetta Stone. Keep the option disabled
+unless you are authorized to modify the account's learning records. Manual
+estimates and request logs are session-only. The diagnostics log keeps at most
+200 records; use **Clear log** to remove only diagnostics data.
 
 ## Building the application
 
@@ -183,14 +194,24 @@ file for the worker.
 
 ### Building the frontend
 
-The worker can be packaged using the following command
+The frontend can be packaged using:
 
 ```
 $ deno task build:frontend
 ```
 
-Which creates the packaged file `/dist/frontend.esm.js` which is the packaged
-file for the frontend.
+This creates `/dist/frontend.esm.js`.
+
+### Building the path-score hook
+
+The document-start hook can be packaged with:
+
+```
+$ deno task build:path-score-hook
+```
+
+This creates `/dist/path_score_hook.js`. `make chrome` and `make mozilla`
+include it automatically.
 
 ## Packaging the extension
 
@@ -207,7 +228,7 @@ $ make chrome
 To package the extension for firefox, the following command can be ran:
 
 ```
-$ make firefox
+$ make mozilla
 ```
 
 Which will produce `rosettastonks.xpi`, the file for the extension that can be

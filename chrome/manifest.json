@@ -6,6 +6,14 @@
     "background": {
         "service_worker": "./dist/worker.esm.js"
     },
+    "content_scripts": [
+        {
+            "matches": ["*://totale.rosettastone.com/*"],
+            "js": ["/dist/path_score_hook.js"],
+            "run_at": "document_start",
+            "world": "MAIN"
+        }
+    ],
     "action": {
         "default_popup": "/static/index.html",
         "default_icon": "/static/rosettastonks-48.png",

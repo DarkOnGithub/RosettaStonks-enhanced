@@ -216,6 +216,21 @@ p.warning-form {
 .activity-start {
   padding: 6px 8px;
 }
+.payload-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 4px 0;
+}
+
+.payload-toggle {
+  padding: 6px 8px;
+}
+
+.payload-controls .curriculum-status {
+  margin: 0;
+}
 
 .curriculum-status,
 .curriculum-error {

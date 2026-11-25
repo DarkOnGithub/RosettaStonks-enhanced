@@ -1,5 +1,6 @@
 import {
   createActivityKey,
+  createLessonKey,
   isValidManualMinutes,
   parseRecommendedMinutes,
 } from "./curriculum.ts";
@@ -50,5 +51,14 @@ Deno.test("creates deterministic distinct activity keys", () => {
   assert(
     key !== createActivityKey("course", "Unit 2", "Lesson 2", 3, "Greetings"),
     "unit should distinguish keys",
+  );
+});
+
+Deno.test("creates deterministic lesson keys", () => {
+  const key = createLessonKey("course", "Unit 1", "Lesson 2");
+  assertEquals(key, 'curriculum_lesson:["course","Unit 1","Lesson 2"]');
+  assert(
+    key !== createLessonKey("course", "Unit 2", "Lesson 2"),
+    "unit should distinguish lesson keys",
   );
 });
