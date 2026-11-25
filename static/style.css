@@ -16,7 +16,8 @@ html {
     "top top" 60px
     "tim tim" auto
     "val cle" auto
-    "diag diag" minmax(0, 1fr)
+    "catalog catalog" minmax(180px, 1.2fr)
+    "diag diag" minmax(120px, 0.8fr)
     "ext ext" 40px
     / 1fr 1fr;
   overflow: auto;
@@ -189,4 +190,90 @@ p.warning-form {
   padding: 4px 6px;
   border-bottom: 1px solid #555;
   text-align: left;
+}
+
+.curriculum-panel {
+  grid-area: catalog;
+  min-height: 0;
+  padding: 0 10px 8px;
+  overflow-y: auto;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+.curriculum-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.curriculum-header h2 {
+  margin: 8px 0;
+}
+
+.curriculum-header button,
+.activity-start {
+  padding: 6px 8px;
+}
+
+.curriculum-status,
+.curriculum-error {
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.curriculum-status {
+  color: #ccc;
+}
+
+.curriculum-error {
+  color: #ff8080;
+}
+
+.activity-list {
+  display: grid;
+  gap: 6px;
+}
+
+.activity-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px;
+  border: 1px solid #555;
+  border-radius: 4px;
+}
+
+.activity-card h3 {
+  grid-column: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.activity-duration {
+  grid-column: 1;
+  margin: 0;
+  color: #ccc;
+  font-size: 12px;
+}
+
+.activity-estimate {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.activity-estimate input {
+  box-sizing: border-box;
+  width: 58px;
+}
+
+.activity-start {
+  grid-column: 3;
+  grid-row: 1 / span 2;
 }

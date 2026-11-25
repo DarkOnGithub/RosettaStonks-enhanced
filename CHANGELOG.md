@@ -5,6 +5,8 @@
 - Add passive Foundations request diagnostics, session-only timing summaries,
   manual activity estimates, and JSON/CSV export.
 - Fix popup sizing and grid placement to keep controls and diagnostics visible.
+- Add a current-lesson activity catalog with native start buttons and validated,
+  session-only manual estimates; tracking requests remain unchanged.
 
 ## v3.0.4
 

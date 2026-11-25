@@ -4,6 +4,7 @@ import TimeForm from "./components/TimeForm.tsx";
 import ValidateForm from "./components/ValidateForm.tsx";
 import { getService, Service } from "./service.ts";
 import ErrorBanner from "./components/ErrorBanner.tsx";
+import CurriculumPanel from "./components/CurriculumPanel.tsx";
 import DiagnosticsPanel from "./components/DiagnosticsPanel.tsx";
 
 function App(): JSX.Element {
@@ -30,6 +31,7 @@ function App(): JSX.Element {
           <ValidateForm service={service} onError={setError} />
         </>
       )}
+      <CurriculumPanel />
       <DiagnosticsPanel />
       <div className="clear-cache">
         <button onClick={onClearCache}>clear cache</button>
