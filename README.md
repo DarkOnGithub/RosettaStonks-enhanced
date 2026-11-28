@@ -172,7 +172,7 @@ the same activity in that tab session are suppressed; `path_step_scores` are
 unchanged. While a request is queued, the page receives an empty synthetic 200
 response. The popup counter reports modified `delta_time` requests sent through
 the selected lesson. Disabling the option flushes a queued request unchanged;
-later activities pass through normally.
+subsequent requests, including retries of that activity, pass through normally.
 
 This changes timing data stored by Rosetta Stone. Keep the option disabled
 unless you are authorized to modify the account's learning records. Manual

@@ -180,7 +180,7 @@ Deno.test("expired timing targets leave normal path_score requests unchanged", a
   assertEquals(storage.getItem(PathScoreLessonCountsStorageKey), null);
 });
 
-Deno.test("disabling timing flushes the queued score unchanged once", async () => {
+Deno.test("disabling timing restores normal score requests", async () => {
   const { host, storage, requests, dispatch } = createHookHost();
   installPathScoreHook(host);
   storage.setItem(PathScorePayloadEnabledStorageKey, "true");
@@ -217,7 +217,8 @@ Deno.test("disabling timing flushes the queued score unchanged once", async () =
     method: "POST",
     body: scoreXml(3000, 3),
   });
-  assertEquals(requests.length, 1);
+  assertEquals(requests.length, 2);
+  assertEquals(requests[1].body, scoreXml(3000, 3));
   assertEquals(storage.getItem(PathScoreLessonCountsStorageKey), null);
 });
 

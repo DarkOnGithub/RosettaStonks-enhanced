@@ -264,7 +264,7 @@ export function installPathScoreHook(
     const pathScore = pathScoreIdFromRequest(input, init, host.location.href);
     if (!pathScore || pathScore.method !== "POST") return originalFetch(input, init);
 
-    if (isSent(pathScore.activityId)) {
+    if (isEnabled() && isSent(pathScore.activityId)) {
       const cachedResponse = completedResponseByActivity.get(pathScore.activityId);
       return cachedResponse ? (await cachedResponse).clone() : new Response(null, { status: 200 });
     }
