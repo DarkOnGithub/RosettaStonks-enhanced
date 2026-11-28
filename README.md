@@ -164,15 +164,15 @@ extension does not answer exercises or start them automatically.
 Timing payload modification is off by default. When enabled, every available
 activity needs a recommended or manual estimate. Each explicit **Start**
 assigns that activity the lesson's estimated total divided equally among
-available activities, varied independently by ±5%. The page hook keeps the
-latest `path_score` body for that activity, changes only `delta_time`, and
-sends at most one request when the activity is left, if any score update was
-generated. Later `path_score` requests for
-the same activity in that tab session are suppressed; `path_step_scores` are
-unchanged. While a request is queued, the page receives an empty synthetic 200
-response. The popup counter reports modified `delta_time` requests sent through
-the selected lesson. Disabling the option flushes a queued request unchanged;
-subsequent requests, including retries of that activity, pass through normally.
+available activities, varied independently by ±5%. The first `path_score` for
+an activity is sent immediately with only `delta_time` changed, and the page
+receives its real server response. Later `path_score` requests during that page
+lifetime reuse the cached response instead of reaching the server again;
+`path_step_scores` are unchanged. After a page reload, requests pass through
+normally if the real response cache is no longer available. The popup counter
+reports modified `delta_time` requests sent through the selected lesson.
+Disabling the option lets subsequent requests, including retries, pass through
+normally.
 
 This changes timing data stored by Rosetta Stone. Keep the option disabled
 unless you are authorized to modify the account's learning records. Manual

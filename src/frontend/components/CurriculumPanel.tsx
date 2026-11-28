@@ -814,7 +814,7 @@ export default function CurriculumPanel(): JSX.Element {
     if (result === "started") {
       setStatus(
         payloadModificationEnabled
-          ? `Started “${activity.title}”. At most one final path_score will be sent when leaving the activity.`
+          ? `Started “${activity.title}”. The first path_score for this activity will use the adjusted time.`
           : `Started “${activity.title}” with normal tracking payloads.`,
       );
       return;

@@ -64,12 +64,6 @@ export function rewritePathScoreXml(body: string, deltaTimeMs: number): string |
   return body.slice(0, match.index) + replacement + body.slice(match.index + match[0].length);
 }
 
-interface PendingPathScore {
-  activityId: string;
-  request: Request;
-  body: string;
-  target: PathScoreTimingTarget;
-}
 
 function activityIdFromPath(pathname: string): string | null {
   return /(?:^|\/)PATH_([A-Za-z0-9_-]+)(?:\/|$)/i.exec(pathname)?.[1] ?? null;
@@ -117,7 +111,6 @@ export function installPathScoreHook(
   const completedResponseByActivity = new Map<string, Promise<Response>>();
   let currentActivityId: string | null = null;
   let activeTarget: PathScoreTimingTarget | null = null;
-  let pendingPathScore: PendingPathScore | null = null;
 
   const isEnabled = (): boolean => {
     try {
@@ -177,48 +170,15 @@ export function installPathScoreHook(
     }
   };
 
-  const sendPendingPathScore = (forceUnmodified = false): void => {
-    const pending = pendingPathScore;
-    pendingPathScore = null;
-    if (!pending || isSent(pending.activityId)) return;
-
-    const rewrittenBody = !forceUnmodified && isEnabled()
-      ? rewritePathScoreXml(pending.body, pending.target.deltaTimeMs)
-      : null;
-    const body = rewrittenBody ?? pending.body;
-    markSent(pending.activityId);
-    if (rewrittenBody !== null) incrementLessonCount(pending.target.lessonKey);
-
-    try {
-      const request = new Request(pending.request, {
-        body,
-        keepalive: true,
-        signal: new AbortController().signal,
-      });
-      const response = originalFetch(request).then((value) => value.clone());
-      completedResponseByActivity.set(pending.activityId, response);
-      void response.catch(() => undefined);
-    } catch {
-      // Preserve score delivery if a browser rejects request cloning options.
-      const response = originalFetch(pending.request).then((value) => value.clone());
-      completedResponseByActivity.set(pending.activityId, response);
-      void response.catch(() => undefined);
-    }
-  };
-
   const synchronizeActivity = (): void => {
     const nextActivityId = activityIdFromPath(host.location.pathname);
     const enabled = isEnabled();
 
     if (nextActivityId === currentActivityId) {
-      if (!enabled && activeTarget !== null) {
-        sendPendingPathScore(true);
-        activeTarget = null;
-      }
+      if (!enabled) activeTarget = null;
       return;
     }
 
-    sendPendingPathScore();
     currentActivityId = nextActivityId;
     activeTarget = null;
     if (nextActivityId === null) {
@@ -244,14 +204,7 @@ export function installPathScoreHook(
   };
 
   host.addEventListener("popstate", synchronizeActivity);
-  host.addEventListener("pagehide", () => sendPendingPathScore());
-  host.addEventListener(PathScoreToggleEvent, () => {
-    synchronizeActivity();
-    if (!isEnabled()) {
-      sendPendingPathScore(true);
-      activeTarget = null;
-    }
-  });
+  host.addEventListener(PathScoreToggleEvent, synchronizeActivity);
 
   host.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     synchronizeActivity();
@@ -265,11 +218,20 @@ export function installPathScoreHook(
     if (!pathScore || pathScore.method !== "POST") return originalFetch(input, init);
 
     if (isEnabled() && isSent(pathScore.activityId)) {
-      const cachedResponse = completedResponseByActivity.get(pathScore.activityId);
-      return cachedResponse ? (await cachedResponse).clone() : new Response(null, { status: 200 });
+      const cachedResponse = completedResponseByActivity.get(
+        pathScore.activityId,
+      );
+      return cachedResponse
+        ? (await cachedResponse).clone()
+        : originalFetch(input, init);
     }
 
-    if (!isEnabled() || activeTarget === null || pathScore.activityId !== currentActivityId) {
+    const timingTarget = activeTarget;
+    if (
+      !isEnabled() ||
+      timingTarget === null ||
+      pathScore.activityId !== currentActivityId
+    ) {
       return originalFetch(input, init);
     }
 
@@ -282,13 +244,27 @@ export function installPathScoreHook(
       return originalFetch(input, init);
     }
 
-    pendingPathScore = {
-      activityId: pathScore.activityId,
-      request,
-      body,
-      target: activeTarget,
-    };
-    return new Response(null, { status: 200 });
+    const rewrittenBody = isEnabled() &&
+        activeTarget === timingTarget &&
+        pathScore.activityId === activityIdFromPath(host.location.pathname)
+      ? rewritePathScoreXml(body, timingTarget.deltaTimeMs)
+      : null;
+    if (rewrittenBody === null) return originalFetch(input, init);
+
+    let rewrittenRequest: Request;
+    try {
+      rewrittenRequest = new Request(request, { body: rewrittenBody });
+    } catch {
+      return originalFetch(input, init);
+    }
+
+    markSent(pathScore.activityId);
+    incrementLessonCount(timingTarget.lessonKey);
+    const response = originalFetch(rewrittenRequest);
+    const cachedResponse = response.then((value) => value.clone());
+    completedResponseByActivity.set(pathScore.activityId, cachedResponse);
+    void cachedResponse.catch(() => undefined);
+    return response;
   };
 
   synchronizeActivity();

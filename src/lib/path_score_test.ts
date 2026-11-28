@@ -101,7 +101,7 @@ Deno.test("rewrites only a valid path_score delta_time field", () => {
   assertEquals(rewritePathScoreXml("<path_score />", 600_000), null);
 });
 
-Deno.test("coalesces an activity to one final path_score and counts the send", async () => {
+Deno.test("sends one modified path_score immediately and reuses its response", async () => {
   const { host, storage, requests } = createHookHost();
   installPathScoreHook(host);
   storage.setItem(PathScorePayloadEnabledStorageKey, "true");
@@ -115,32 +115,44 @@ Deno.test("coalesces an activity to one final path_score and counts the send", a
   );
   host.history.pushState(null, "", "/course/unit/PATH_A");
 
-  assertEquals(
-    (await host.fetch("https://tracking.rosettastone.com/path_scores", {
+  const firstResponse = await host.fetch(
+    "https://tracking.rosettastone.com/path_scores",
+    {
       method: "POST",
       body: scoreXml(1000, 1),
-    })).status,
-    200,
+    },
   );
-  await host.fetch("https://tracking.rosettastone.com/path_scores", {
-    method: "POST",
-    body: scoreXml(2000, 2),
-  });
-  assertEquals(requests.length, 0);
+  assertEquals(await firstResponse.text(), "ok");
+  assertEquals(requests.length, 1);
+  assert(
+    requests[0].body.includes("<delta_time>600000</delta_time>"),
+    "time should be modified",
+  );
+  assert(
+    requests[0].body.includes("<score_correct>1</score_correct>"),
+    "score should be preserved",
+  );
+
+  const duplicateResponse = await host.fetch(
+    "https://tracking.rosettastone.com/path_scores",
+    {
+      method: "POST",
+      body: scoreXml(2000, 2),
+    },
+  );
+  assertEquals(await duplicateResponse.text(), "ok");
+  assertEquals(requests.length, 1);
 
   host.history.pushState(null, "", "/course/unit/PATH_B");
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  await promise;
-  assertEquals(requests.length, 1);
-  assert(requests[0].body.includes("<delta_time>600000</delta_time>"), "time should be modified");
-  assert(requests[0].body.includes("<score_correct>2</score_correct>"), "latest score should be retained");
-
   host.history.pushState(null, "", "/course/unit/PATH_A");
-  await host.fetch("https://tracking.rosettastone.com/path_scores", {
-    method: "POST",
-    body: scoreXml(3000, 4),
-  });
+  const revisitedResponse = await host.fetch(
+    "https://tracking.rosettastone.com/path_scores",
+    {
+      method: "POST",
+      body: scoreXml(3000, 4),
+    },
+  );
+  assertEquals(await revisitedResponse.text(), "ok");
   assertEquals(requests.length, 1);
 
   await host.fetch("https://tracking.rosettastone.com/path_step_scores", {
@@ -198,28 +210,26 @@ Deno.test("disabling timing restores normal score requests", async () => {
     method: "POST",
     body: scoreXml(1000, 1),
   });
-  const latestBody = scoreXml(2500, 2);
-  await host.fetch("https://tracking.rosettastone.com/path_scores", {
-    method: "POST",
-    body: latestBody,
-  });
+  assertEquals(requests.length, 1);
+  assert(
+    requests[0].body.includes("<delta_time>600000</delta_time>"),
+    "enabled request should be modified",
+  );
 
   storage.setItem(PathScorePayloadEnabledStorageKey, "false");
   storage.removeItem(PathScorePendingTargetStorageKey);
   dispatch(PathScoreToggleEvent);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  await promise;
-
-  assertEquals(requests.length, 1);
-  assertEquals(requests[0].body, latestBody);
+  const normalBody = scoreXml(3000, 3);
   await host.fetch("https://tracking.rosettastone.com/path_scores", {
     method: "POST",
-    body: scoreXml(3000, 3),
+    body: normalBody,
   });
   assertEquals(requests.length, 2);
-  assertEquals(requests[1].body, scoreXml(3000, 3));
-  assertEquals(storage.getItem(PathScoreLessonCountsStorageKey), null);
+  assertEquals(requests[1].body, normalBody);
+  assertEquals(
+    storage.getItem(PathScoreLessonCountsStorageKey),
+    JSON.stringify({ "lesson-disabled": 1 }),
+  );
 });
 
 Deno.test("disabled timing leaves normal requests unchanged", async () => {
