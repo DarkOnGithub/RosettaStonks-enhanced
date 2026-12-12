@@ -54,6 +54,10 @@ The lesson, unit, and course counters may cap each activity at its suggested dur
 | **Top-up** | Can add time to a learning record without the equivalent study time. It does not answer or advance exercises. |
 | **Auto** | Can advance and complete exercises automatically and supports an activity queue. It can affect the account's activity records. |
 
+<img src="./docs/rosettastonks-popup-mock.png" width="440" alt="RosettaStonks popup mockup with Normal, Top-up, and Auto modes and sample activity times.">
+
+*Popup mockup with sample data.*
+
 The modes are mutually exclusive. **Manual validation** is a separate control that can submit exercise scores and completion without adding time. Viewing progress in **Normal** does not need it.
 
 Keep **Top-up**, **Auto**, and manual validation unused unless you are explicitly authorized to modify the learning records. Recorded time and completion are not proof of study or Catalyst credit.
