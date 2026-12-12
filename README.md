@@ -24,7 +24,7 @@
         | <a href="https://openaitx.github.io/view.html?user=m1dugh&project=RosettaStonks&lang=tr">Türkçe</a>
         | <a href="https://openaitx.github.io/view.html?user=m1dugh&project=RosettaStonks&lang=vi">Tiếng Việt</a>
         | <a href="https://openaitx.github.io/view.html?user=m1dugh&project=RosettaStonks&lang=id">Bahasa Indonesia</a>
-        | <a href="https://openaitx.github.io/view.html?user=m1dugh&project=RosettaStonks&lang=as">অসমীয়া</
+        | <a href="https://openaitx.github.io/view.html?user=m1dugh&project=RosettaStonks&lang=as">অসমীয়া</a>
       </div>
     </div>
   </details>
@@ -34,8 +34,7 @@
 
 - [Introduction](#introduction)
 - [Install](#install)
-  - [Chrome](#chrome-based-browsers)
-    - [Visual Guide](#chrome-based-browsers)
+  - [Chrome-based browsers](#chrome-based-browsers)
   - [Firefox](#firefox-based-browsers)
 - [How to use](#how-to-use)
   - [Adding time](#adding-time)
@@ -44,6 +43,11 @@
   - [Validating lesson](#validating-lesson)
     - [Foundations](#validating-lesson-in-foundations)
     - [Fluency builder](#validating-lesson-in-fluency-builder)
+- [Tracking diagnostics](#tracking-diagnostics-and-curriculum-timing)
+- [Development](#development)
+  - [Prerequisites](#prerequisites)
+  - [Build](#build)
+- [Help](#help)
 
 ## Introduction
 
@@ -54,64 +58,43 @@ lessons on rosetta stone learning language platform.
 
 ## Install
 
-### Chrome based browsers
+### Chrome-based browsers
 
-➡️ **New to installing Chrome extensions manually?** Check out the [Step-by-Step Visual Guide](INSTALL_GUI.md) — includes helpful screenshots! 🖼️
-
-#### 1. Using GitHub Release
-
-To use the extension in a chrome-based browser, you need to:
-
-- download the file `rosettastonks-chrome.tar.gz` from the latest release on
-  your machine.
-- create a folder named `rosettastonks` somewhere on your machine to store the
-  extension
-- run the following command in the `rosettastonks` folder.
+Download the [latest Chrome release](https://github.com/m1dugh/RosettaStonks/releases/latest/download/rosettastonks-chrome.tar.gz), then extract it into a folder:
 
 ```bash
-$ tar xvzf /path/to/rosettastonks-chrome.tar.gz
+mkdir -p ~/rosettastonks
+tar -xzf /path/to/rosettastonks-chrome.tar.gz -C ~/rosettastonks
 ```
 
-2. Using nix package manager
-
-Instead of the previous commands, if you are on a nix system **supporting
-flakes**, you can run the following commands, which will install a folder
-under the path `/tmp/rosettastonks` with all the files.
+In Chrome or another Chromium-based browser, open `chrome://extensions`, enable
+**Developer mode**, choose **Load unpacked**, and select the extracted folder
+(the one containing `manifest.json`). For a Nix flake installation, build the
+same unpacked extension with:
 
 ```bash
-$ nix build --out-link "/tmp/rosettastonks" github:m1dugh/RosettaStonks#chrome
+nix build --out-link /tmp/rosettastonks github:m1dugh/RosettaStonks#chrome
 ```
 
-The folder is now installed under `/tmp/rosettastonks/`
+Select `/tmp/rosettastonks` in the browser. The [Chrome installation guide](INSTALL_GUI.md)
+also has screenshots.
 
-**This part if for all users indepently of whether you are using github method
-or nix method.**
+### Firefox-based browsers
 
-In your browser:
+Firefox **140.0 or newer** is required. The signed [latest Firefox release](https://github.com/m1dugh/RosettaStonks/releases/latest/download/rosettastonks.xpi)
+can be installed persistently: open `about:addons`, open the gear menu, choose
+**Install Add-on From File**, and select the downloaded XPI.
 
-- go to `chrome://extensions`
-- check the `Developer mode` toggle
-- click `Load unpacked`
-- Select your `rosettastonks` folder
-
-### Firefox based browsers
-
-- download the file `rosettastonks.xpi` from the latest release.
-- alternatively, if using nix package manager with flake support, your can run
-  the following command.
+A locally built or Nix-packaged XPI is unsigned and must be loaded temporarily.
+Build one with `make mozilla`, or use the Nix flake:
 
 ```bash
-$ nix build --out-link "/tmp/rosettatonks.xpi" github:m1dugh/RosettaStonks#mozilla
+nix build --out-link /tmp/rosettastonks.xpi github:m1dugh/RosettaStonks#mozilla
 ```
 
-- go to `about:debugging#/runtime/this-firefox` in your browser
-- click the settings button and go to `Debug addons`.
-- click `Load Temporary Add-On`
-- select the `/tmp/rosettastonks.xpi` file in the file picker.
-
-_Warning: This method only installs the extension temporarily, meaning that if
-you close your browser, the addon will be uninstalled. This is due to firefox
-policies not allowing unverified extensions to be used._
+Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**,
+and select `rosettastonks.xpi` (for the Nix build, `/tmp/rosettastonks.xpi`).
+Temporary add-ons are removed when Firefox closes.
 
 ## How to use
 
@@ -179,59 +162,37 @@ unless you are authorized to modify the account's learning records. Manual
 estimates and request logs are session-only. The diagnostics log keeps at most
 200 records; use **Clear log** to remove only diagnostics data.
 
-## Building the application
+## Development
 
-### Building the worker
+### Prerequisites
 
-The worker can be packaged using the following command
+Use Deno 2.x and GNU Make. The Firefox XPI target also requires `zip`; run
+`nix develop` to enter the project's flake-provided development shell.
 
-```
-$ deno task build:worker
-```
+### Build
 
-Which creates the packaged file `/dist/worker.esm.js` which is the packaged
-file for the worker.
+Build any of the four bundles directly with its Deno task:
 
-### Building the frontend
-
-The frontend can be packaged using:
-
-```
-$ deno task build:frontend
+```bash
+deno task build:frontend
+deno task build:worker
+deno task build:path-score-hook
+deno task build:automation-background
 ```
 
-This creates `/dist/frontend.esm.js`.
+These create `dist/frontend.esm.js`, `dist/worker.esm.js`,
+`dist/path_score_hook.js`, and `dist/automation_background.js`, respectively.
+To assemble the extension packages instead, run:
 
-### Building the path-score hook
-
-The document-start hook can be packaged with:
-
-```
-$ deno task build:path-score-hook
-```
-
-This creates `/dist/path_score_hook.js`. `make chrome` and `make mozilla`
-include it automatically.
-
-## Packaging the extension
-
-### Chrome
-
-To package the extension for chrome, the following command can be ran:
-
-```
-$ make chrome
+```bash
+make chrome
+make mozilla
 ```
 
-### Firefox
+`make chrome` builds an unpacked Chrome extension in the repository root;
+`make mozilla` creates `rosettastonks.xpi`.
 
-To package the extension for firefox, the following command can be ran:
+## Help
 
-```
-$ make mozilla
-```
-
-Which will produce `rosettastonks.xpi`, the file for the extension that can be
-loaded in firefox.
-
-📸 Prefer visuals? Check out the [Chrome Installation Guide with Images](INSTALL_GUI.md)
+For installation screenshots, see the [Chrome installation guide](INSTALL_GUI.md).
+To report a problem or request help, [open a GitHub issue](https://github.com/m1dugh/RosettaStonks/issues/new/choose).
