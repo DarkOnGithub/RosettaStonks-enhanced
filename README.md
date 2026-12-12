@@ -48,7 +48,15 @@ The lesson, unit, and course counters may cap each activity at its suggested dur
 
 ### Activity modes
 
-**Normal** opens activities without changing their recorded time. The extension also includes **Top-up**, **Auto** (with an activity queue), and manual validation. These are separate from viewing progress and can change learning records. Leave them unused unless you are explicitly authorized to change those records.
+| Mode | What it does |
+| --- | --- |
+| **Normal** | Opens activities as usual without altering the time recorded for them. Use this mode to check progress or study manually. |
+| **Top-up** | Can add time to a learning record without the equivalent study time. It does not answer or advance exercises. |
+| **Auto** | Can advance and complete exercises automatically and supports an activity queue. It can affect the account's activity records. |
+
+The modes are mutually exclusive. **Manual validation** is a separate control that can submit exercise scores and completion without adding time. Viewing progress in **Normal** does not need it.
+
+Keep **Top-up**, **Auto**, and manual validation unused unless you are explicitly authorized to modify the learning records. Recorded time and completion are not proof of study or Catalyst credit.
 
 ## Troubleshooting
 
