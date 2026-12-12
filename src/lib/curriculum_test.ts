@@ -1,6 +1,10 @@
 import {
   createActivityKey,
+  createActivityTargetPlan,
+  createAutomationTargetPlan,
+  isActivityTargetPlanWithinLimit,
   createLessonKey,
+  formatRecordedTime,
   isValidManualMinutes,
   parseRecommendedMinutes,
 } from "./curriculum.ts";
@@ -34,6 +38,15 @@ Deno.test("validates bounded whole-minute manual estimates", () => {
   assert(!isValidManualMinutes(""), "empty estimates should be invalid");
 });
 
+Deno.test("formats safe recorded durations", () => {
+  assertEquals(formatRecordedTime(0), "0m 0s");
+  assertEquals(formatRecordedTime(61_000), "1m 1s");
+  assertEquals(formatRecordedTime(3_661_000), "1h 1m 1s");
+  assertEquals(formatRecordedTime(null), "Time unavailable");
+  assertEquals(formatRecordedTime(-1), "Time unavailable");
+  assertEquals(formatRecordedTime(Number.NaN), "Time unavailable");
+});
+
 Deno.test("creates deterministic distinct activity keys", () => {
   const key = createActivityKey("course", "Unit 1", "Lesson 2", 3, "Greetings");
   assertEquals(
@@ -61,4 +74,31 @@ Deno.test("creates deterministic lesson keys", () => {
     key !== createLessonKey("course", "Unit 2", "Lesson 2"),
     "unit should distinguish lesson keys",
   );
+});
+
+Deno.test("plans unknown baselines without inventing recorded time", () => {
+  const plan = createActivityTargetPlan(30, null, "not-recorded");
+  assert(plan !== null, "a missing record can still be prepared");
+  assertEquals(plan.targetTotalTimeMs, 30 * 60_000);
+  assertEquals(plan.plannedArtificialAdditionMs, null);
+  assertEquals(createActivityTargetPlan(30, null, "unavailable"), null);
+  assert(isActivityTargetPlanWithinLimit(plan, 32 * 60_000), "unknown baseline target within cap should be allowed");
+  assert(!isActivityTargetPlanWithinLimit(createActivityTargetPlan(33, null, "not-recorded"), 32 * 60_000), "unknown baseline target above cap should be refused");
+});
+
+Deno.test("plans a per-activity top-up from a verified cumulative baseline", () => {
+  const plan = createActivityTargetPlan(30, 8 * 60_000, "recorded");
+  assert(plan !== null, "recorded activity should have a plan");
+  assertEquals(plan.targetTotalTimeMs, 30 * 60_000);
+  assertEquals(plan.plannedArtificialAdditionMs, 22 * 60_000);
+  assertEquals(
+    createActivityTargetPlan(5, 8 * 60_000, "recorded")?.plannedArtificialAdditionMs,
+    0,
+  );
+});
+
+Deno.test("auto-completion treats a missing record as a verified zero", () => {
+  assertEquals(createAutomationTargetPlan(30, null, "not-recorded")?.plannedArtificialAdditionMs, 30 * 60_000);
+  assertEquals(createAutomationTargetPlan(30, null, "unavailable"), null);
+  assertEquals(createAutomationTargetPlan(40, 10 * 60_000, "recorded")?.plannedArtificialAdditionMs, 30 * 60_000);
 });

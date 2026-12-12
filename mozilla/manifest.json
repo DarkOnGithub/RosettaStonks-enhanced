@@ -9,6 +9,12 @@
   "content_scripts": [
     {
       "matches": ["*://totale.rosettastone.com/*"],
+      "js": ["/dist/automation_background.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": ["*://totale.rosettastone.com/*"],
       "js": ["/dist/path_score_hook.js"],
       "run_at": "document_start",
       "world": "MAIN"

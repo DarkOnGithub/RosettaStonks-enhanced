@@ -1,7 +1,7 @@
 import {
   BeforeSendHeadersParams,
-  FoundationsTimeRequestKey,
-  FoundationsCourseRequestKey,
+  foundationsTimeRequestKey,
+  foundationsCourseRequestKey,
   FoundationsRequestFilter,
   BeforeSendRequestParams,
   FluencyBuilderRequestFilter,
@@ -14,63 +14,123 @@ import {
   upsertTrackingEvent,
 } from "../lib/diagnostics.ts";
 import type { TrackingEvent } from "../lib/diagnostics.ts";
+import type { Request } from "../lib/request.ts";
 
 interface BeforeSendRequestRequest {
   requestId: string;
-
+  url: string;
+  documentUrl?: string;
+  method: string;
+  tabId: number;
   // Headers for firefox
   requestHeaders: Array<{ name: string; value: string }> | undefined;
 
   // Headers for chrome
-  headers: any | undefined;
+  headers: Record<string, string> | undefined;
 
-  requestBody: any;
-  timeStamp: number;
+  requestBody?: {
+    raw?: Array<{ bytes?: ArrayBuffer }>;
+  };
+  timeStamp?: number;
 }
 
 interface BeforeSendHeaderRequest {
   requestId: string;
+  url?: string;
+  method?: string;
 
   // Headers for firefox
   requestHeaders: Array<{ name: string; value: string }> | undefined;
 
   // Headers for chrome
-  headers: any | undefined;
+  headers: Record<string, string> | undefined;
   tabId: number;
 }
 
-function storeRequest(key: string): (req: Request) => void {
+function requestOperation(urlString: string, method: string): string | null {
+  try {
+    const url = new URL(urlString);
+    return (
+      url.searchParams.get("_method") ??
+      url.searchParams.get("method") ??
+      method
+    ).toUpperCase();
+  } catch {
+    return null;
+  }
+}
+
+function isFoundationsPath(
+  urlString: string,
+  path: "path_scores" | "path_step_scores",
+): boolean {
+  try {
+    const url = new URL(urlString);
+    return (
+      url.hostname === "tracking.rosettastone.com" &&
+      new RegExp(`/${path}/?$`).test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function storeRequest(key: string): (req: Request) => Promise<void> {
   return async (req: Request) => {
-    const slice: any = {};
-    slice[key] = req;
+    const slice: Record<string, Request> = { [key]: req };
     console.debug(`Storing request at "${key}"`, req);
     await browser.storage.session.set(slice);
   };
 }
 
-function requestFromObject(req: BeforeSendRequestRequest): Request {
-  let body: string | null = null;
-  if (req.requestBody != null) {
-    body = new TextDecoder().decode(req.requestBody.raw[0].bytes);
+function decodeRawBody(
+  raw: Array<{ bytes?: ArrayBuffer }> | undefined,
+): string | null {
+  if (raw === undefined) return null;
+  const decoder = new TextDecoder();
+  let body = "";
+  let foundBytes = false;
+  for (const part of raw) {
+    if (part.bytes === undefined) continue;
+    foundBytes = true;
+    body += decoder.decode(part.bytes, { stream: true });
   }
-  const headers: any = {};
+  if (!foundBytes) return null;
+  return body + decoder.decode();
+}
+function requestFromObject(req: BeforeSendRequestRequest): Request {
+  const body = decodeRawBody(req.requestBody?.raw);
+  const headers: Record<string, string> = {};
 
-  if (req.requestHeaders !== undefined)
+  if (req.requestHeaders !== undefined) {
     req.requestHeaders.forEach(({ name, value }) => (headers[name] = value));
-  else if (req.headers !== undefined)
+  } else if (req.headers !== undefined) {
     Object.entries(req.headers).forEach(
       ([name, value]) => (headers[name] = value),
     );
+  }
 
-  let timestamp: Date;
-  if (req.timeStamp != null) timestamp = new Date(req.timeStamp);
-  else timestamp = new Date();
   return {
-    ...(req as any),
-    body,
-    timestamp,
+    tabId: req.tabId,
+    requestId: req.requestId,
+    method: req.method.toUpperCase() as Request["method"],
+    url: req.url,
+    documentUrl: req.documentUrl,
     headers,
+    body,
+    timestamp: new Date(req.timeStamp ?? Date.now()),
   };
+}
+async function ensureDocumentUrl(req: Request): Promise<boolean> {
+  if (typeof req.documentUrl === "string") return true;
+  try {
+    const tab = await browser.tabs.get(req.tabId);
+    if (typeof tab.url !== "string") return false;
+    req.documentUrl = tab.url;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export interface RequestFilter {
@@ -79,21 +139,23 @@ export interface RequestFilter {
 }
 
 const foundationsTimeRequest: RequestFilter = {
-  filter: (details: Request) => {
-    if (details.method !== "POST" || details.tabId === -1) return false;
-    const url = URL.parse(details.url);
-    return url?.pathname?.endsWith("path_scores") || false;
-  },
-  onMatched: storeRequest(FoundationsTimeRequestKey),
+  filter: (details: Request) =>
+    details.method === "POST" &&
+    details.tabId !== -1 &&
+    isFoundationsPath(details.url, "path_scores") &&
+    ["POST", "PUT"].includes(requestOperation(details.url, details.method) ?? ""),
+  onMatched: (req) =>
+    storeRequest(foundationsTimeRequestKey(req.tabId))(req),
 };
 
 const foundationsCourseRequest: RequestFilter = {
-  filter: (details: Request) => {
-    if (details.method !== "GET" || details.tabId === -1) return false;
-    const url = URL.parse(details.url);
-    return url?.pathname?.endsWith("path_step_scores") || false;
-  },
-  onMatched: storeRequest(FoundationsCourseRequestKey),
+  filter: (details: Request) =>
+    ["GET", "POST"].includes(details.method) &&
+    details.tabId !== -1 &&
+    isFoundationsPath(details.url, "path_step_scores") &&
+    requestOperation(details.url, details.method) === "GET",
+  onMatched: (req) =>
+    storeRequest(foundationsCourseRequestKey(req.tabId))(req),
 };
 
 const fluencyBuilderTimeRequest: RequestFilter = {
@@ -117,13 +179,27 @@ function setupRequestListeners(
   urlFilters: { urls: string[] },
   filters: Array<RequestFilter>,
 ): void {
-  const requestBuffers: Array<Request | null> = new Array(filters.length);
+  const requestBuffers: Array<Map<string, Request>> = filters.map(
+    () => new Map<string, Request>(),
+  );
 
   browser.webRequest.onBeforeRequest.addListener(
     (details: BeforeSendRequestRequest) => {
+      const req = requestFromObject(details);
+      let matched = false;
       for (let i = 0; i < filters.length; i++) {
-        const req = requestFromObject(details);
-        if (filters[i].filter(req)) requestBuffers[i] = req;
+        if (filters[i].filter(req)) {
+          matched = true;
+          requestBuffers[i].set(req.requestId, req);
+        }
+      }
+      if (matched && req.documentUrl === undefined && req.tabId >= 0) {
+        void browser.tabs.get(req.tabId).then((tab: { url?: string }) => {
+          if (typeof tab.url !== "string") return;
+          for (const buffer of requestBuffers) {
+            if (buffer.get(req.requestId) === req) req.documentUrl = tab.url;
+          }
+        }).catch(() => {});
       }
     },
     urlFilters,
@@ -133,25 +209,41 @@ function setupRequestListeners(
   browser.webRequest.onBeforeSendHeaders.addListener(
     async (details: BeforeSendHeaderRequest) => {
       for (let i = 0; i < requestBuffers.length; i++) {
-        const req = requestBuffers[i];
-        if (req?.requestId !== details.requestId) continue;
+        const req = requestBuffers[i].get(details.requestId);
+        if (
+          req === undefined ||
+          req.tabId !== details.tabId ||
+          (details.url !== undefined && req.url !== details.url)
+        ) {
+          continue;
+        }
 
-        if (details.requestHeaders !== undefined)
+        if (!(await ensureDocumentUrl(req))) {
+          requestBuffers[i].delete(details.requestId);
+          continue;
+        }
+        requestBuffers[i].delete(details.requestId);
+        if (details.requestHeaders !== undefined) {
           details.requestHeaders.forEach(
             ({ name, value }) => (req.headers[name] = value),
           );
-        else if (details.headers !== undefined)
+        } else if (details.headers !== undefined) {
           Object.entries(details.headers).forEach(
             ([name, value]) => (req.headers[name] = value),
           );
+        }
 
         await filters[i].onMatched(req);
-        requestBuffers[i] = null;
       }
     },
     urlFilters,
     BeforeSendHeadersParams,
   );
+  const clearRequest = (details: { requestId: string }): void => {
+    for (const buffer of requestBuffers) buffer.delete(details.requestId);
+  };
+  browser.webRequest.onCompleted.addListener(clearRequest, urlFilters);
+  browser.webRequest.onErrorOccurred.addListener(clearRequest, urlFilters);
 }
 
 interface TrackingRequestDetails {
@@ -190,18 +282,16 @@ function setupDiagnosticsListeners(): void {
 
   browser.webRequest.onBeforeRequest.addListener(
     (details: TrackingRequestDetails) => {
-      if (typeof details.tabId !== "number" || details.tabId < 0) return;
+      if (typeof details.tabId !== "number") return;
 
-      const bytes = details.requestBody?.raw?.find(
-        (part: { bytes?: ArrayBuffer }) => part.bytes,
-      )?.bytes;
-      const body = bytes ? new TextDecoder().decode(bytes) : null;
+      const body = decodeRawBody(details.requestBody?.raw);
       const event = createTrackingEvent({
         requestId: details.requestId,
         url: details.url,
         method: details.method,
         timestamp: details.timeStamp ?? Date.now(),
         body,
+        tabId: details.tabId,
       });
       if (event === null) return;
 

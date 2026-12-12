@@ -1,5 +1,11 @@
 export const FoundationsTimeRequestKey = "foundations_time_request";
+export function foundationsTimeRequestKey(tabId: number): string {
+  return `${FoundationsTimeRequestKey}:${tabId}`;
+}
 export const FoundationsCourseRequestKey = "foundations_course_request";
+export function foundationsCourseRequestKey(tabId: number): string {
+  return `${FoundationsCourseRequestKey}:${tabId}`;
+}
 
 export const FluencyBuilderTimeRequestKey = "fluency_builder_time_request";
 

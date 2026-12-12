@@ -16,6 +16,11 @@ const configs = {
     outfile: "./dist/path_score_hook.js",
     format: "iife",
   },
+  automationBackground: {
+    entryPoints: ["./src/content/automation_background.ts"],
+    outfile: "./dist/automation_background.js",
+    format: "iife",
+  },
 };
 
 if (Deno.args.length != 1 || !Object.keys(configs).includes(Deno.args[0])) {

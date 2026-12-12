@@ -5,9 +5,18 @@ export const TrackingDiagnosticsStorageKey = "tracking_diagnostics";
 export interface TrackingEvent {
   requestId: string;
   kind: TrackingKind;
+  method?: string;
+  operation?: string;
   timestamp: string;
+  tabId?: number | null;
   activityId: string | null;
   stepId: string | null;
+  course?: string | null;
+  unitIndex?: string | null;
+  lessonIndex?: string | null;
+  pathType?: string | null;
+  occurrence?: string | null;
+  complete?: boolean | null;
   deltaTimeMs: number | null;
   scoreCorrect: number | null;
   scoreTotal: number | null;
@@ -16,12 +25,37 @@ export interface TrackingEvent {
   error: string | null;
 }
 
+interface ValidationDiagnostic {
+  tabId: number;
+  activityId: string | null;
+  status: "running" | "succeeded" | "failed";
+  error: string | null;
+}
+
+export interface TrackingExportBundle {
+  schemaVersion: 2;
+  requestLimit: 200;
+  requestLogMayBeTruncated: boolean;
+  requests: Array<Record<string, unknown>>;
+  verifications: unknown[];
+  validation: ValidationDiagnostic | null;
+}
+
 const trackingFields = [
   "requestId",
   "kind",
+  "method",
+  "operation",
   "timestamp",
+  "tabId",
   "activityId",
   "stepId",
+  "course",
+  "unitIndex",
+  "lessonIndex",
+  "pathType",
+  "occurrence",
+  "complete",
   "deltaTimeMs",
   "scoreCorrect",
   "scoreTotal",
@@ -29,6 +63,7 @@ const trackingFields = [
   "responseStatus",
   "error",
 ] as const;
+
 
 function parseNumber(value: string | null): number | null {
   if (value === null || value.trim() === "") return null;
@@ -45,6 +80,29 @@ function parseXmlNumber(body: unknown, tag: string): number | null {
   );
   const match = expression.exec(body);
   return parseNumber(match?.[1] ?? null);
+}
+function parseXmlText(body: unknown, tag: string): string | null {
+  if (typeof body !== "string") return null;
+  const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expression = new RegExp(
+    `<(?:[\\w.-]+:)?${escapedTag}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${escapedTag}\\s*>`,
+    "i",
+  );
+  const value = expression.exec(body)?.[1].trim();
+  return value === undefined || value === "" ? null : value;
+}
+
+function parseXmlBoolean(body: unknown, tag: string): boolean | null {
+  if (typeof body !== "string") return null;
+  const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expression = new RegExp(
+    `<(?:[\\w.-]+:)?${escapedTag}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${escapedTag}\\s*>`,
+    "i",
+  );
+  const value = expression.exec(body)?.[1].trim().toLowerCase();
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
+  return null;
 }
 
 function timestampToIso(value: unknown): string | null {
@@ -74,14 +132,17 @@ function nullableSearchParam(url: URL, name: string): string | null {
 export function createTrackingEvent({
   requestId,
   url,
+  method,
   timestamp,
   body,
+  tabId = null,
 }: {
   requestId: string;
   url: string;
   method: string;
   timestamp: number | string | Date;
   body: string | null | undefined;
+  tabId?: number | null;
 }): TrackingEvent | null {
   if (typeof requestId !== "string" || typeof url !== "string") return null;
 
@@ -102,12 +163,30 @@ export function createTrackingEvent({
   const isoTimestamp = timestampToIso(timestamp);
   if (isoTimestamp === null) return null;
 
+  const requestMethod = method.toUpperCase();
+  const operation = (
+    nullableSearchParam(parsedUrl, "_method") ??
+    nullableSearchParam(parsedUrl, "method") ??
+    requestMethod
+  ).toUpperCase();
+  const field = (urlName: string, xmlName: string): string | null =>
+    nullableSearchParam(parsedUrl, urlName) ?? parseXmlText(body, xmlName);
+
   return {
     requestId,
     kind,
+    method: requestMethod,
+    operation,
     timestamp: isoTimestamp,
+    tabId: typeof tabId === "number" && Number.isFinite(tabId) ? tabId : null,
     activityId: nullableSearchParam(parsedUrl, "path_media_id"),
     stepId: nullableSearchParam(parsedUrl, "path_step_media_id"),
+    course: field("course", "course"),
+    unitIndex: field("unit_index", "unit_index"),
+    lessonIndex: field("lesson_index", "lesson_index"),
+    pathType: field("path_type", "path_type"),
+    occurrence: field("occurrence", "occurrence"),
+    complete: parseXmlBoolean(body, "complete"),
     deltaTimeMs: parseXmlNumber(body, "delta_time"),
     scoreCorrect: parseXmlNumber(body, "score_correct"),
     scoreTotal: parseXmlNumber(body, "number_of_challenges"),
@@ -157,13 +236,33 @@ function isLaterTimestamp(candidate: string, current: string): boolean {
   return candidate > current;
 }
 
+function summaryActivityKey(event: TrackingEvent): string {
+  if (event.activityId !== null) return event.activityId;
+  const scope = [
+    event.course,
+    event.unitIndex,
+    event.lessonIndex,
+    event.pathType,
+    event.occurrence,
+  ];
+  if (scope.every((value) => typeof value === "string" && value !== "")) {
+    return `scope:${JSON.stringify(scope)}`;
+  }
+  return "unknown";
+}
+
+
 export function summarizeTrackingEvents(
   events: TrackingEvent[],
 ): TrackingSummary[] {
   const summaries = new Map<string, TrackingSummary>();
 
   for (const event of events) {
-    const activityId = event.activityId ?? "unknown";
+    const operation = event.operation?.toUpperCase();
+    if (operation !== undefined && operation !== "POST" && operation !== "PUT") {
+      continue;
+    }
+    const activityId = summaryActivityKey(event);
     let summary = summaries.get(activityId);
     if (summary === undefined) {
       summary = {
@@ -190,7 +289,6 @@ export function summarizeTrackingEvents(
     if (event.scoreTotal !== null) {
       summary.scoreTotal = (summary.scoreTotal ?? 0) + event.scoreTotal;
     }
-
   }
 
   return [...summaries.values()];
@@ -198,7 +296,7 @@ export function summarizeTrackingEvents(
 
 function modeledEvent(event: TrackingEvent): Record<string, unknown> {
   const result: Record<string, unknown> = {};
-  for (const field of trackingFields) result[field] = event[field];
+  for (const field of trackingFields) result[field] = event[field] ?? null;
   return result;
 }
 
@@ -215,6 +313,36 @@ export function trackingEventsToCsv(events: TrackingEvent[]): string {
   return [header, ...rows].join("\n");
 }
 
-export function trackingEventsToJson(events: TrackingEvent[]): string {
-  return JSON.stringify(events.map(modeledEvent));
+function modeledValidation(value: unknown): ValidationDiagnostic | null {
+  if (value === null || typeof value !== "object" ||
+    !("tabId" in value) || typeof value.tabId !== "number" || !Number.isSafeInteger(value.tabId) ||
+    !("status" in value) ||
+    (value.status !== "running" && value.status !== "succeeded" && value.status !== "failed")) {
+    return null;
+  }
+  const path = "documentUrl" in value && typeof value.documentUrl === "string"
+    ? URL.parse(value.documentUrl)?.pathname ?? ""
+    : "";
+  return {
+    tabId: value.tabId,
+    activityId: /\/PATH_(\d+)(?:\/|$)/u.exec(path)?.[1] ?? null,
+    status: value.status,
+    error: "error" in value && typeof value.error === "string" ? value.error : null,
+  };
+}
+
+export function trackingEventsToJson(
+  events: TrackingEvent[],
+  verifications: unknown[] = [],
+  validation: unknown = null,
+): string {
+  const bundle: TrackingExportBundle = {
+    schemaVersion: 2,
+    requestLimit: 200,
+    requestLogMayBeTruncated: events.length >= 200,
+    requests: events.map(modeledEvent),
+    verifications,
+    validation: modeledValidation(validation),
+  };
+  return JSON.stringify(bundle);
 }

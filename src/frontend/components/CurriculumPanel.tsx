@@ -1,16 +1,23 @@
 import React, { JSX, useEffect, useRef, useState } from "react";
 import { getTab } from "../../lib/product.ts";
+import { foundationsCourseRequestKey } from "../../lib/env.ts";
 import {
-  ActivityCard,
+  type ActivityCard,
+  type ActivityTargetPlan,
   createActivityKey,
+  createActivityTargetPlan,
+  createAutomationTargetPlan,
   createLessonKey,
   CurriculumEstimatesStorageKey,
+  formatRecordedTime,
+  isActivityTargetPlanWithinLimit,
   ManualMinutesMax,
   ManualMinutesMin,
   isValidManualMinutes,
 } from "../../lib/curriculum.ts";
 import {
-  calculatePerActivityDeltaTimeMs,
+  PathScoreHookVersion,
+  PathScoreHookVersionKey,
   PathScoreLessonCountsStorageKey,
   PathScoreCurrentLessonStorageKey,
   PathScorePayloadEnabledStorageKey,
@@ -19,36 +26,40 @@ import {
   PathScoreToggleEvent,
   type PathScoreTimingTarget,
 } from "../../lib/path_score.ts";
-
-interface CurriculumSnapshot {
-  courseId: string;
+import {
+  AutomationHookKey, AutomationLeaseStorageKey, AutomationPendingTargetStorageKey,
+  AutomationPrepareEvent, AutomationSettingStorageKey, ValidationLeaseStorageKey, type AutomationTarget,
+} from "../../lib/activity_automation.ts";
+import {
+  AutomationQueueErrorStorageKey,
+  AutomationQueueSelectionStorageKey,
+  AutomationQueueStorageKey,
+  normalizeAutomationQueueSelection,
+  updateAutomationQueueSelection,
+  type AutomationQueueItem,
+  type AutomationQueueSelectionEntry,
+} from "../../lib/automation_queue.ts";
+import { setActivityMode, type ActivityMode } from "../activity_mode.ts";
+import { PathScoreMaxAdditionalTimeMsPerIntent } from "../../lib/path_score_time.ts";
+import { queuedWaitMs } from "../../lib/automation_progress.ts";
+import { prepareActivityPage, type PrepareActivityPageInput, type PrepareActivityPageResult } from "../activity_page.ts";
+import { readCurriculumPage, type CurriculumSnapshot, type PageReadResult } from "../curriculum_page.ts";
+type PrepareResult = PrepareActivityPageResult | "request-unavailable";
+type StartQueuePageResult = { ok: true } | { ok: false; error: string };
+type StoredEstimates = Record<string, number>;
+type PreviousLessonProgress = {
+  lessonKey: string;
+  activityId: string;
   unitName: string;
   lessonName: string;
-  lessonKey: string;
-  deltaTimesSent: number;
-  activities: ActivityCard[];
-}
+  previousActivityTitle: string | null;
+  targetTotalTimeMs: number | null;
+};
 
-type PageReadResult =
-  | { kind: "ok"; snapshot: CurriculumSnapshot }
-  | { kind: "error"; message: string };
+const MaximumIntentAdditionMs = PathScoreMaxAdditionalTimeMsPerIntent;
 
-type StartResult =
-  | "started"
-  | "stale"
-  | "unavailable"
-  | "not-curriculum"
-  | "payload-unavailable";
-
-interface StoredEstimates {
-  [key: string]: number;
-}
-
-interface PreviousLessonProgress {
-  lessonKey: string;
-  unitName: string;
-  lessonName: string;
-  deltaTimesSent: number;
+function activityContextKey(tabId: number): string {
+  return `${PathScoreCurrentLessonStorageKey}:${tabId}`;
 }
 
 function asErrorMessage(error: unknown, fallback: string): string {
@@ -59,63 +70,25 @@ function asErrorMessage(error: unknown, fallback: string): string {
 
 function readStoredEstimates(value: unknown): StoredEstimates {
   if (value === null || typeof value !== "object") return {};
-
   const estimates: StoredEstimates = {};
   for (const [key, rawValue] of Object.entries(value)) {
-    if (typeof rawValue === "number" && Number.isSafeInteger(rawValue)) {
-      estimates[key] = rawValue;
-    }
+    if (typeof rawValue === "number" && Number.isSafeInteger(rawValue)) estimates[key] = rawValue;
   }
   return estimates;
 }
 
-interface LessonTimingPlan {
-  totalMinutes: number;
-  availableActivityCount: number;
-  missingEstimateCount: number;
-  perActivityMs: number | null;
+function activityEstimate(activity: ActivityCard, estimates: Record<string, string>): number | null {
+  const key = createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title);
+  const override = estimates[key];
+  if (override !== undefined && override.trim().length > 0) {
+    return isValidManualMinutes(override) ? Number(override.trim()) : null;
+  }
+  return activity.recommendedMinutes;
 }
 
-function getActivityEstimateMinutes(
-  activity: ActivityCard,
-  estimates: Record<string, string>,
-): number | null {
-  if (activity.recommendedMinutes !== null) return activity.recommendedMinutes;
-
-  const key = createActivityKey(
-    activity.courseId,
-    activity.unitName,
-    activity.lessonName,
-    activity.index,
-    activity.title,
-  );
-  const estimate = estimates[key];
-  return estimate !== undefined && isValidManualMinutes(estimate)
-    ? Number(estimate.trim())
-    : null;
-}
-
-function getLessonTimingPlan(
-  snapshot: CurriculumSnapshot,
-  estimates: Record<string, string>,
-): LessonTimingPlan {
-  const availableActivities = snapshot.activities.filter((activity) => activity.available);
-  const activityMinutes = availableActivities.map((activity) =>
-    getActivityEstimateMinutes(activity, estimates)
-  );
-  const knownMinutes = activityMinutes.filter((minutes): minutes is number =>
-    minutes !== null
-  );
-  const missingEstimateCount = activityMinutes.length - knownMinutes.length;
-
-  return {
-    totalMinutes: knownMinutes.reduce((total, minutes) => total + minutes, 0),
-    availableActivityCount: availableActivities.length,
-    missingEstimateCount,
-    perActivityMs: missingEstimateCount === 0
-      ? calculatePerActivityDeltaTimeMs(knownMinutes, 1)
-      : null,
-  };
+function activityEstimateText(activity: ActivityCard, estimates: Record<string, string>): string {
+  const key = createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title);
+  return estimates[key] ?? (activity.recommendedMinutes === null ? "" : String(activity.recommendedMinutes));
 }
 
 async function readEstimates(): Promise<StoredEstimates> {
@@ -125,831 +98,705 @@ async function readEstimates(): Promise<StoredEstimates> {
 
 async function readLastLessonProgress(): Promise<PreviousLessonProgress | null> {
   try {
-    const stored = await browser.storage.session.get(PathScoreCurrentLessonStorageKey);
-    const rawContext = stored[PathScoreCurrentLessonStorageKey];
-    if (typeof rawContext !== "object" || rawContext === null) return null;
-
-    const context = rawContext as Partial<PreviousLessonProgress>;
-    if (
-      typeof context.lessonKey !== "string" ||
-      typeof context.unitName !== "string" ||
-      typeof context.lessonName !== "string"
-    ) {
-      return null;
-    }
-
     const tab = await getTab();
-    if (typeof tab.id !== "number") return null;
-    const execution = await browser.scripting.executeScript({
-      target: { tabId: tab.id },
-      world: "MAIN",
-      args: [PathScoreLessonCountsStorageKey, context.lessonKey],
-      func: (countsStorageKey: string, lessonKey: string): number => {
-        try {
-          const rawCounts = globalThis.sessionStorage.getItem(countsStorageKey);
-          const parsed: unknown = rawCounts ? JSON.parse(rawCounts) : {};
-          if (typeof parsed !== "object" || parsed === null) return 0;
-          const count = (parsed as Record<string, unknown>)[lessonKey];
-          return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-            ? count
-            : 0;
-        } catch {
-          return 0;
-        }
-      },
-    });
-    const deltaTimesSent = execution[0]?.result;
+    if (typeof tab.id !== "number" || typeof tab.url !== "string") return null;
+    const activityId = /(?:^|\/)PATH_([A-Za-z0-9_-]+)(?:\/|$)/i.exec(new URL(tab.url).pathname)?.[1];
+    if (activityId === undefined) return null;
+    const key = activityContextKey(tab.id);
+    const stored = await browser.storage.session.get(key);
+    const rawContext = stored[key];
+    if (typeof rawContext !== "object" || rawContext === null) return null;
+    const context = rawContext as Partial<PreviousLessonProgress>;
+    if (typeof context.lessonKey !== "string" || typeof context.unitName !== "string" || typeof context.lessonName !== "string") return null;
+    if (context.activityId !== activityId) return null;
     return {
       lessonKey: context.lessonKey,
+      activityId,
       unitName: context.unitName,
       lessonName: context.lessonName,
-      deltaTimesSent: typeof deltaTimesSent === "number" ? deltaTimesSent : 0,
+      previousActivityTitle: typeof context.previousActivityTitle === "string"
+        ? context.previousActivityTitle
+        : null,
+      targetTotalTimeMs: typeof context.targetTotalTimeMs === "number" &&
+          Number.isSafeInteger(context.targetTotalTimeMs) &&
+          context.targetTotalTimeMs > 0
+        ? context.targetTotalTimeMs
+        : null,
     };
   } catch {
     return null;
   }
 }
 
-async function scanCurrentTab(): Promise<PageReadResult> {
-  let tabId: number;
+async function scanCurrentTab(expectedTabId?: number): Promise<PageReadResult> {
   try {
     const tab = await getTab();
-    if (typeof tab.id !== "number") {
-      return {
-        kind: "error",
-        message: "Open a Rosetta Foundations curriculum page to view activities.",
-      };
-    }
-    tabId = tab.id;
-  } catch {
-    return {
-      kind: "error",
-      message: "Open a Rosetta Foundations curriculum page to view activities.",
-    };
-  }
-
-  try {
+    if (typeof tab.id !== "number") return { kind: "error", message: "Open a Rosetta Foundations curriculum page to view activities." };
+    if (expectedTabId !== undefined && tab.id !== expectedTabId) return { kind: "error", message: "The active tab changed. Reopen the popup on the intended activity." };
     const execution = await browser.scripting.executeScript({
-      target: { tabId },
-      args: [PathScoreLessonCountsStorageKey],
+      target: { tabId: tab.id },
       world: "MAIN",
-      func: (countsStorageKey: string): PageReadResult => {
-        function firstLine(value: string): string {
-          return value
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .find((line) => line.length > 0) ?? "";
-        }
-        function recommendedMinutes(value: string): number | null {
-          const match = /(?<![\p{L}\d.,])(\d{1,9})(?![\d.,])\s*(?:minutes?|mins?|minutos?|minuti|minuten|分钟|分|분|دقائق?|минут(?:ы|а)?)/iu.exec(value);
-          if (match === null) return null;
-          const minutes = Number(match[1]);
-          return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null;
-        }
-
-        function selectedLessonTab(
-          tabs: HTMLElement[],
-        ): HTMLElement | undefined {
-          const selected = tabs.find((tab) =>
-            tab.getAttribute("aria-selected") === "true" ||
-            tab.getAttribute("aria-current") === "page" ||
-            tab.getAttribute("aria-current") === "true" ||
-            tab.getAttribute("data-selected") === "true" ||
-            tab.getAttribute("data-state") === "active" ||
-            tab.classList.contains("selected") ||
-            tab.classList.contains("active") ||
-            tab.classList.contains("current")
-          );
-          if (selected !== undefined) return selected;
-          return tabs.find((tab) =>
-            globalThis.getComputedStyle(tab).backgroundColor === "rgb(250, 250, 250)"
-          );
-        }
-
-        function unitLabel(selected: HTMLElement): string {
-          const wrapper = selected.closest('[data-qa="course-menu-container"]') ??
-            selected.closest('[class*="UnitWrapper" i]');
-          const number = wrapper?.querySelector<HTMLElement>(
-            '[data-qa="unit_number"]',
-          );
-          const title = wrapper?.querySelector<HTMLElement>(
-            '[data-qa$="Title" i]',
-          );
-          const numberText = number === null || number === undefined
-            ? ""
-            : firstLine(number.innerText || number.textContent || "");
-          const titleText = title === null || title === undefined
-            ? ""
-            : firstLine(title.innerText || title.textContent || "");
-          if (numberText.length > 0 && titleText.length > 0) {
-            return `${numberText} · ${titleText}`;
-          }
-          return numberText || titleText;
-        }
-
-        const pageUrl = new URL(globalThis.location.href);
-        if (pageUrl.hostname !== "totale.rosettastone.com") {
-          return {
-            kind: "error",
-            message: "Open a Rosetta Foundations curriculum page to view activities.",
-          };
-        }
-
-        const pathParts = pageUrl.pathname.split("/").filter((part) => part.length > 0);
-        if (pathParts.some((part) => /^PATH_/iu.test(part))) {
-          return {
-            kind: "error",
-            message: "Open the curriculum page to view activities, not an exercise.",
-          };
-        }
-
-        let courseId = pageUrl.pathname;
-        if (pathParts[0] === "course" && pathParts[1] !== undefined) {
-          try {
-            courseId = decodeURIComponent(pathParts[1]);
-          } catch {
-            return {
-              kind: "error",
-              message: "Open a Rosetta Foundations curriculum page to view activities.",
-            };
-          }
-        }
-
-        const lessonTabs = Array.from(
-          document.querySelectorAll<HTMLElement>('[data-qa^="lesson-number-"]'),
-        );
-        const selected = selectedLessonTab(lessonTabs);
-        if (selected === undefined) {
-          return {
-            kind: "error",
-            message: "No selected lesson was found on this curriculum page.",
-          };
-        }
-
-        const lessonName = firstLine(selected.innerText || selected.textContent || "");
-        const unitName = unitLabel(selected);
-        if (lessonName.length === 0 || unitName.length === 0) {
-          return {
-            kind: "error",
-            message: "The current unit or lesson could not be identified. Refresh and try again.",
-          };
-        }
-
-        const lessonKey = `curriculum_lesson:${JSON.stringify([
-          courseId,
-          unitName,
-          lessonName,
-        ])}`;
-        let deltaTimesSent = 0;
-        try {
-          const rawCounts = globalThis.sessionStorage.getItem(countsStorageKey);
-          const parsed: unknown = rawCounts ? JSON.parse(rawCounts) : {};
-          if (typeof parsed === "object" && parsed !== null) {
-            const count = (parsed as Record<string, unknown>)[lessonKey];
-            if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
-              deltaTimesSent = count;
-            }
-          }
-        } catch {
-          // Timing counters are optional; activity discovery can still succeed.
-        }
-
-        const cards = Array.from(
-          document.querySelectorAll<HTMLElement>('[data-qa="path-badge"]'),
-        );
-        const activities = cards.map((card, index): ActivityCard => {
-          const text = card.innerText || card.textContent || "";
-          const button = card.querySelector<HTMLButtonElement>("button") ??
-            card.querySelector<HTMLElement>('[role="button"]');
-          const disabled = button !== null &&
-            (button instanceof HTMLButtonElement
-              ? button.disabled
-              : button.getAttribute("aria-disabled") === "true");
-
-          return {
-            courseId,
-            unitName,
-            lessonName,
-            index,
-            title: firstLine(text) || `Activity ${index + 1}`,
-            recommendedMinutes: recommendedMinutes(text),
-            available: button !== null && !disabled,
-          };
-        });
-
-        return {
-          kind: "ok",
-          snapshot: {
-            courseId,
-            unitName,
-            lessonName,
-            lessonKey,
-            deltaTimesSent,
-            activities,
-          },
-        };
-      },
+      args: [PathScoreLessonCountsStorageKey],
+      func: readCurriculumPage,
     });
-
-    const result = execution[0]?.result as PageReadResult | undefined;
-    return result ?? {
+    return execution[0]?.result as PageReadResult ?? {
       kind: "error",
       message: "The current page could not be read. Refresh and try again.",
     };
   } catch (error) {
-    return {
-      kind: "error",
-      message: asErrorMessage(
-        error,
-        "The current page could not be read. Refresh and try again.",
-      ),
-    };
+    return { kind: "error", message: asErrorMessage(error, "The current page could not be read. Refresh and try again.") };
   }
 }
-
-async function startActivity(
+async function prepareActivity(
   activity: ActivityCard,
-  payloadEnabled: boolean,
   payloadTarget: PathScoreTimingTarget | null,
-): Promise<StartResult> {
-  let tabId: number;
+  automationTarget: AutomationTarget | null,
+  automationQueue: AutomationQueueItem[],
+  tabId: number,
+): Promise<PrepareResult> {
   try {
-    const tab = await getTab();
-    if (typeof tab.id !== "number") return "stale";
-    tabId = tab.id;
+    await browser.storage.session.remove(foundationsCourseRequestKey(tabId));
   } catch {
-    return "stale";
+    return "request-unavailable";
   }
-
   try {
     const execution = await browser.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
-      args: [
-        activity.courseId,
-        activity.unitName,
-        activity.lessonName,
-        activity.index,
-        activity.title,
-        payloadEnabled,
-        payloadTarget,
-        PathScorePayloadEnabledStorageKey,
-        PathScorePendingTargetStorageKey,
-        PathScoreToggleEvent,
-      ],
-      func: (
-        expectedCourseId: string,
-        expectedUnitName: string,
-        expectedLessonName: string,
-        expectedIndex: number,
-        expectedTitle: string,
-        shouldEnablePayload: boolean,
-        timingTarget: PathScoreTimingTarget | null,
-        enabledStorageKey: string,
-        pendingTargetStorageKey: string,
-        toggleEventName: string,
-      ): StartResult => {
-        function firstLine(value: string): string {
-          return value
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .find((line) => line.length > 0) ?? "";
-        }
-
-        const pageUrl = new URL(globalThis.location.href);
-        const pathParts = pageUrl.pathname.split("/").filter((part) => part.length > 0);
-        let currentCourseId = pageUrl.pathname;
-        if (pathParts[0] === "course" && pathParts[1] !== undefined) {
-          try {
-            currentCourseId = decodeURIComponent(pathParts[1]);
-          } catch {
-            return "not-curriculum";
-          }
-        }
-        if (
-          pageUrl.hostname !== "totale.rosettastone.com" ||
-          pathParts.some((part) => /^PATH_/iu.test(part)) ||
-          currentCourseId !== expectedCourseId
-        ) {
-          return "not-curriculum";
-        }
-
-        const lessonTabs = Array.from(
-          document.querySelectorAll<HTMLElement>('[data-qa^="lesson-number-"]'),
-        );
-        const selectedByState = lessonTabs.find((tab) =>
-          tab.getAttribute("aria-selected") === "true" ||
-          tab.getAttribute("aria-current") === "page" ||
-          tab.getAttribute("aria-current") === "true" ||
-          tab.getAttribute("data-selected") === "true" ||
-          tab.getAttribute("data-state") === "active" ||
-          tab.classList.contains("selected") ||
-          tab.classList.contains("active") ||
-          tab.classList.contains("current")
-        );
-        const selected = selectedByState ?? lessonTabs.find((tab) =>
-          globalThis.getComputedStyle(tab).backgroundColor === "rgb(250, 250, 250)"
-        );
-        if (selected === undefined) return "stale";
-
-        const selectedLessonName = firstLine(
-          selected.innerText || selected.textContent || "",
-        );
-        const unitWrapper = selected.closest('[data-qa="course-menu-container"]') ??
-          selected.closest('[class*="UnitWrapper" i]');
-        const unitNumber = unitWrapper?.querySelector<HTMLElement>(
-          '[data-qa="unit_number"]',
-        );
-        const unitTitle = unitWrapper?.querySelector<HTMLElement>(
-          '[data-qa$="Title" i]',
-        );
-        const numberText = unitNumber === null || unitNumber === undefined
-          ? ""
-          : firstLine(unitNumber.innerText || unitNumber.textContent || "");
-        const titleText = unitTitle === null || unitTitle === undefined
-          ? ""
-          : firstLine(unitTitle.innerText || unitTitle.textContent || "");
-        const selectedUnitName = numberText.length > 0 && titleText.length > 0
-          ? `${numberText} · ${titleText}`
-          : numberText || titleText;
-        if (
-          selectedLessonName !== expectedLessonName ||
-          selectedUnitName !== expectedUnitName
-        ) {
-          return "stale";
-        }
-
-        const cards = Array.from(
-          document.querySelectorAll<HTMLElement>('[data-qa="path-badge"]'),
-        );
-        const card = cards[expectedIndex];
-        if (card === undefined) return "stale";
-        const title = firstLine(card.innerText || card.textContent || "");
-        if (title !== expectedTitle) return "stale";
-
-        const button = card.querySelector<HTMLButtonElement>("button") ??
-          card.querySelector<HTMLElement>('[role="button"]');
-        if (button === null) return "unavailable";
-        const disabled = button instanceof HTMLButtonElement
-          ? button.disabled
-          : button.getAttribute("aria-disabled") === "true";
-        if (disabled) return "unavailable";
-
-        if (shouldEnablePayload && timingTarget === null) {
-          return "payload-unavailable";
-        }
-        try {
-          globalThis.sessionStorage.setItem(
-            enabledStorageKey,
-            shouldEnablePayload ? "true" : "false",
-          );
-          if (timingTarget !== null) {
-            globalThis.sessionStorage.setItem(
-              pendingTargetStorageKey,
-              JSON.stringify(timingTarget),
-            );
-          } else {
-            globalThis.sessionStorage.removeItem(pendingTargetStorageKey);
-          }
-          globalThis.dispatchEvent(new Event(toggleEventName));
-        } catch {
-          return "payload-unavailable";
-        }
-
-        try {
-          button.click();
-        } catch {
-          globalThis.sessionStorage.removeItem(pendingTargetStorageKey);
-          return "unavailable";
-        }
-        return "started";
-
-
-      },
+      args: [JSON.stringify({
+        expectedCourseId: activity.courseId,
+        expectedUnitName: activity.unitName,
+        expectedLessonName: activity.lessonName,
+        expectedIndex: activity.index,
+        expectedTitle: activity.title,
+        expectedActivityId: activity.activityId,
+        expectedIdentity: activity.trackingIdentity,
+        shouldEnablePayload: payloadTarget !== null,
+        timingTarget: payloadTarget,
+        automationTarget,
+        automationQueue: JSON.stringify(automationQueue),
+        automationPendingTargetStorageKey: AutomationPendingTargetStorageKey,
+        automationQueueStorageKey: AutomationQueueStorageKey,
+        automationQueueErrorStorageKey: AutomationQueueErrorStorageKey,
+        automationHookKey: AutomationHookKey,
+        automationPrepareEvent: AutomationPrepareEvent,
+        validationLeaseStorageKey: ValidationLeaseStorageKey,
+        enabledStorageKey: PathScorePayloadEnabledStorageKey,
+        pendingTargetStorageKey: PathScorePendingTargetStorageKey,
+        automationLeaseStorageKey: AutomationLeaseStorageKey,
+        toggleEventName: PathScoreToggleEvent,
+        hookVersionKey: PathScoreHookVersionKey,
+        hookVersion: PathScoreHookVersion,
+      } satisfies PrepareActivityPageInput)],
+      func: prepareActivityPage,
     });
-
-    return (execution[0]?.result as StartResult | undefined) ?? "stale";
+    return (execution[0]?.result as PrepareResult | undefined) ?? "stale";
   } catch {
     return "stale";
   }
 }
+function planActivity(activity: ActivityCard, minutes: number, automationEnabled: boolean): ActivityTargetPlan | null {
+  return automationEnabled
+    ? createAutomationTargetPlan(minutes, activity.recordedTimeMs, activity.recordedTimeStatus)
+    : createActivityTargetPlan(minutes, activity.recordedTimeMs, activity.recordedTimeStatus);
+}
+function canPrepareTarget(
+  activity: ActivityCard,
+  plan: ActivityTargetPlan | null,
+  payloadEnabled: boolean,
+  automationEnabled: boolean,
+): boolean {
+  if (plan === null) return false;
+  if (automationEnabled) return activity.activityId !== null && activity.trackingIdentity !== null;
+  if (!payloadEnabled) return true;
+  return activity.activityId !== null &&
+    activity.trackingIdentity !== null &&
+    isActivityTargetPlanWithinLimit(plan, MaximumIntentAdditionMs);
+}
 
-export default function CurriculumPanel(): JSX.Element {
+function createQueueItem(activity: ActivityCard, estimates: Record<string, string>): AutomationQueueItem | null {
+  if (!activity.available) return null;
+  const minutes = activityEstimate(activity, estimates);
+  const plan = minutes === null ? null : planActivity(activity, minutes, true);
+  if (!canPrepareTarget(activity, plan, false, true) || activity.activityId === null || activity.trackingIdentity === null || plan === null) {
+    return null;
+  }
+  return {
+    activityId: activity.activityId,
+    title: activity.title,
+    identity: activity.trackingIdentity,
+    targetTotalTimeMs: plan.targetTotalTimeMs,
+    expectedWaitMs: plan.plannedArtificialAdditionMs ?? undefined,
+  };
+}
+
+
+interface Props {
+  automationActive: boolean;
+}
+
+export default function CurriculumPanel({ automationActive }: Props): JSX.Element {
   const [snapshot, setSnapshot] = useState<CurriculumSnapshot | null>(null);
   const [previousLessonProgress, setPreviousLessonProgress] = useState<PreviousLessonProgress | null>(null);
   const [estimates, setEstimates] = useState<Record<string, string>>({});
+  const [queueSelection, setQueueSelection] = useState<AutomationQueueSelectionEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [startingKey, setStartingKey] = useState<string | null>(null);
-  const [payloadModificationEnabled, setPayloadModificationEnabled] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [preparingKey, setPreparingKey] = useState<string | null>(null);
+  const [isStartingQueue, setIsStartingQueue] = useState(false);
+  const [activityMode, setActivityModeState] = useState<ActivityMode>("off");
+  const payloadModificationEnabled = activityMode === "top-up";
+  const automationEnabled = activityMode === "automation";
   const [payloadSettingsLoading, setPayloadSettingsLoading] = useState(true);
   const [isChangingPayloadSetting, setIsChangingPayloadSetting] = useState(false);
-  const requestId = useRef<number>(0);
+  const requestId = useRef(0);
   const estimateValues = useRef<StoredEstimates>({});
   const storageWrites = useRef<Promise<void>>(Promise.resolve());
+  const queueSelectionRef = useRef<AutomationQueueSelectionEntry[]>([]);
+  const queueSelectionWrites = useRef<Promise<void>>(Promise.resolve());
+
+  function replaceQueueSelection(selection: AutomationQueueSelectionEntry[]): void {
+    queueSelectionRef.current = selection;
+    setQueueSelection(selection);
+  }
+
+  function persistQueueSelection(selection: AutomationQueueSelectionEntry[]): void {
+    replaceQueueSelection(selection);
+    const write = queueSelectionWrites.current.then(async () => {
+      await browser.storage.session.set({ [AutomationQueueSelectionStorageKey]: selection });
+    });
+    queueSelectionWrites.current = write.catch(() => setError("Could not save the activity queue to session storage."));
+  }
+
+  async function clearQueueSelection(): Promise<void> {
+    const write = queueSelectionWrites.current.then(async () => {
+      await browser.storage.session.set({ [AutomationQueueSelectionStorageKey]: [] });
+    });
+    queueSelectionWrites.current = write.catch(() => setError("Could not clear the stored activity queue."));
+    await write;
+    replaceQueueSelection([]);
+  }
 
   async function loadPayloadSetting(): Promise<void> {
     try {
-      const stored = await browser.storage.session.get(PathScorePayloadSettingStorageKey);
-      const enabled = stored[PathScorePayloadSettingStorageKey] === true;
-      setPayloadModificationEnabled(enabled);
-      if (!enabled) await setPagePayloadSetting(false);
+      const stored = await browser.storage.session.get([
+        PathScorePayloadSettingStorageKey,
+        AutomationSettingStorageKey,
+        AutomationQueueSelectionStorageKey,
+      ]);
+      const automationEnabled = stored[AutomationSettingStorageKey] === true;
+      const payloadModificationEnabled = stored[PathScorePayloadSettingStorageKey] === true;
+      const rawSelection = stored[AutomationQueueSelectionStorageKey];
+      const validSelection = normalizeAutomationQueueSelection(rawSelection);
+      replaceQueueSelection(automationEnabled ? validSelection : []);
+      if (automationEnabled) setActivityModeState("automation");
+      else if (payloadModificationEnabled) setActivityModeState("top-up");
+      else setActivityModeState("off");
+      const queueNeedsCleaning = rawSelection !== undefined && (
+        automationEnabled
+          ? !Array.isArray(rawSelection) || validSelection.length !== rawSelection.length
+          : !Array.isArray(rawSelection) || rawSelection.length > 0
+      );
+      if (queueNeedsCleaning) {
+        await browser.storage.session.set({
+          [AutomationQueueSelectionStorageKey]: automationEnabled ? validSelection : [],
+        });
+      }
     } catch {
-      setPayloadModificationEnabled(false);
-      setError("Could not read the payload modification setting.");
+      setError("Could not read the activity mode or stored activity queue.");
     } finally {
       setPayloadSettingsLoading(false);
     }
   }
-
-  async function setPagePayloadSetting(enabled: boolean): Promise<boolean> {
+  async function handleModeToggle(mode: Exclude<ActivityMode, "off">): Promise<void> {
+    if (automationActive || isChangingPayloadSetting || preparingKey !== null || isStartingQueue) return;
+    const currentlyEnabled = mode === "top-up" ? payloadModificationEnabled : automationEnabled;
+    setIsChangingPayloadSetting(true);
+    setStatus(null);
     try {
       const tab = await getTab();
-      if (typeof tab.id !== "number") return false;
-      const execution = await browser.scripting.executeScript({
-        target: { tabId: tab.id },
-        world: "MAIN",
-        args: [
-          enabled,
-          PathScorePayloadEnabledStorageKey,
-          PathScorePendingTargetStorageKey,
-          PathScoreToggleEvent,
-        ],
-        func: (
-          shouldEnable: boolean,
-          enabledStorageKey: string,
-          pendingTargetStorageKey: string,
-          toggleEventName: string,
-        ): boolean => {
-          try {
-            globalThis.sessionStorage.setItem(
-              enabledStorageKey,
-              shouldEnable ? "true" : "false",
-            );
-            if (!shouldEnable) {
-              globalThis.sessionStorage.removeItem(pendingTargetStorageKey);
-            }
-            globalThis.dispatchEvent(new Event(toggleEventName));
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      });
-      return execution[0]?.result === true;
-    } catch {
-      return false;
-    }
+      if (typeof tab.id !== "number") throw new Error("Open the Foundations page before changing modes.");
+      const nextMode = currentlyEnabled ? "off" : mode;
+      await setActivityMode(tab.id, nextMode);
+      setActivityModeState(nextMode);
+      if (nextMode !== "automation") replaceQueueSelection([]);
+    } catch (cause) {
+      setError(asErrorMessage(cause, "Could not save the activity mode."));
+    } finally { setIsChangingPayloadSetting(false); }
   }
 
-  async function handlePayloadToggle(): Promise<void> {
-    const enabled = !payloadModificationEnabled;
-    setIsChangingPayloadSetting(true);
-    setError(null);
-    try {
-      await browser.storage.session.set({
-        [PathScorePayloadSettingStorageKey]: enabled,
-      });
-      setPayloadModificationEnabled(enabled);
-      if (!enabled && !(await setPagePayloadSetting(false))) {
-        setError(
-          "Payload modification is disabled for future starts; this tab could not be updated.",
-        );
-      }
-    } catch {
-      setError("Could not save the payload modification setting.");
-    } finally {
-      setIsChangingPayloadSetting(false);
-    }
-  }
 
   async function refreshCatalog(): Promise<void> {
     const currentRequest = requestId.current + 1;
     requestId.current = currentRequest;
-    setIsLoading(true);
-    setError(null);
-    setStatus(null);
-
+    setIsLoading(true); setError(null); setStatus(null);
     const result = await scanCurrentTab();
     if (requestId.current !== currentRequest) return;
     if (result.kind === "error") {
       setSnapshot(null);
       const progress = await readLastLessonProgress();
       if (requestId.current !== currentRequest) return;
-      setPreviousLessonProgress(progress);
-      setIsLoading(false);
-      if (
-        progress !== null &&
-        result.message === "Open the curriculum page to view activities, not an exercise."
-      ) {
-        setStatus(`Exercise in progress: ${progress.unitName} · ${progress.lessonName}.`);
-        return;
-      }
-      setError(result.message);
+      setPreviousLessonProgress(progress); setIsLoading(false);
+      if (progress === null || !result.message.includes("not an exercise")) setError(result.message);
       return;
     }
-
-    setPreviousLessonProgress(null);
-
-    setSnapshot(result.snapshot);
+    setPreviousLessonProgress(null); setSnapshot(result.snapshot);
     try {
       const stored = await readEstimates();
       if (requestId.current !== currentRequest) return;
       estimateValues.current = stored;
       const values: Record<string, string> = {};
       for (const activity of result.snapshot.activities) {
-        const key = createActivityKey(
-          activity.courseId,
-          activity.unitName,
-          activity.lessonName,
-          activity.index,
-          activity.title,
-        );
-        const value = stored[key];
-        if (value !== undefined && isValidManualMinutes(String(value))) {
-          values[key] = String(value);
-        }
+        const key = createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title);
+        if (stored[key] !== undefined) values[key] = String(stored[key]);
       }
       setEstimates(values);
-      setIsLoading(false);
-    } catch {
-      setIsLoading(false);
-      setError("Could not read saved activity estimates from session storage.");
-    }
+    } catch { setError("Could not read saved activity estimates from session storage."); }
+    finally { setIsLoading(false); }
   }
 
-  useEffect(() => {
-    void refreshCatalog();
-    void loadPayloadSetting();
-  }, []);
+  useEffect(() => { void refreshCatalog(); void loadPayloadSetting(); }, []);
 
   useEffect(() => {
-    const onStorageChanged = (
-      changes: Record<string, { newValue?: unknown }>,
-      areaName: string,
-    ): void => {
-      const settingChange = changes[PathScorePayloadSettingStorageKey];
-      if (
-        areaName !== "session" ||
-        settingChange === undefined ||
-        settingChange.newValue !== undefined
-      ) {
-        return;
+    const onStorageChanged = (changes: Record<string, { newValue?: unknown }>, areaName: string): void => {
+      if (areaName !== "session") return;
+      if (changes[PathScorePayloadSettingStorageKey] !== undefined || changes[AutomationSettingStorageKey] !== undefined) {
+        void loadPayloadSetting();
       }
-      setPayloadModificationEnabled(false);
-      void setPagePayloadSetting(false);
+      if (changes[AutomationQueueSelectionStorageKey] !== undefined) {
+        replaceQueueSelection(normalizeAutomationQueueSelection(changes[AutomationQueueSelectionStorageKey]?.newValue));
+      }
+      if (changes[PathScorePayloadSettingStorageKey]?.newValue === undefined && changes[AutomationSettingStorageKey]?.newValue === undefined &&
+        (changes[PathScorePayloadSettingStorageKey] !== undefined || changes[AutomationSettingStorageKey] !== undefined)) {
+        void getTab().then((tab) => typeof tab.id === "number" ? setActivityMode(tab.id, "off") : undefined)
+          .catch(() => setError("Could not clear the page's prepared mode."));
+      }
     };
-
     browser.storage.onChanged.addListener(onStorageChanged);
     return () => browser.storage.onChanged.removeListener(onStorageChanged);
   }, []);
 
   function saveEstimate(key: string, text: string): void {
     const next = { ...estimateValues.current };
-    if (isValidManualMinutes(text)) next[key] = Number(text.trim());
-    else delete next[key];
+    if (isValidManualMinutes(text)) next[key] = Number(text.trim()); else delete next[key];
     estimateValues.current = next;
-
-    storageWrites.current = storageWrites.current
-      .then(async () => {
-        await browser.storage.session.set({
-          [CurriculumEstimatesStorageKey]: next,
-        });
-      })
-      .catch(() => {
-        setError("Could not save activity estimates to session storage.");
-      });
+    storageWrites.current = storageWrites.current.then(async () => {
+      await browser.storage.session.set({ [CurriculumEstimatesStorageKey]: next });
+    }).catch(() => setError("Could not save activity estimates to session storage."));
   }
-
-  async function handleStart(activity: ActivityCard): Promise<void> {
-    const key = createActivityKey(
-      activity.courseId,
-      activity.unitName,
-      activity.lessonName,
-      activity.index,
-      activity.title,
-    );
-    const lessonKey = createLessonKey(
-      activity.courseId,
-      activity.unitName,
-      activity.lessonName,
-    );
-    if (
-      payloadSettingsLoading ||
-      isChangingPayloadSetting ||
-      !activity.available ||
-      getActivityEstimateMinutes(activity, estimates) === null
-    ) {
-      return;
-    }
-
-    let payloadTarget: PathScoreTimingTarget | null = null;
-    if (payloadModificationEnabled) {
-      if (snapshot === null) {
-        setError("Refresh the lesson before starting with payload modification enabled.");
+  function toggleQueueItem(activity: ActivityCard, key: string, selected: boolean): void {
+    let entry: AutomationQueueSelectionEntry | null = null;
+    if (selected) {
+      const item = createQueueItem(activity, estimates);
+      if (item === null) {
+        setError("This activity is no longer available to add to the queue.");
         return;
       }
-
-      const plan = getLessonTimingPlan(snapshot, estimates);
-      if (
-        plan.availableActivityCount === 0 ||
-        plan.missingEstimateCount > 0 ||
-        plan.perActivityMs === null
-      ) {
-        setError("Add a valid time estimate for every available activity first.");
-        return;
-      }
-
-      const activityMinutes: number[] = [];
-      for (const lessonActivity of snapshot.activities) {
-        if (!lessonActivity.available) continue;
-        const minutes = getActivityEstimateMinutes(lessonActivity, estimates);
-        if (minutes === null) {
-          setError("Add a valid time estimate for every available activity first.");
-          return;
-        }
-        activityMinutes.push(minutes);
-      }
-
-      const deltaTimeMs = calculatePerActivityDeltaTimeMs(
-        activityMinutes,
-        0.95 + Math.random() * 0.1,
-      );
-      if (deltaTimeMs === null) {
-        setError("Could not calculate a valid activity time.");
-        return;
-      }
-
-      payloadTarget = {
-        lessonKey,
-        deltaTimeMs,
-        expiresAt: Date.now() + 15 * 60_000,
+      entry = {
+        key,
+        lessonLabel: `${activity.unitName} · ${activity.lessonName}`,
+        item,
       };
     }
+    const selection = updateAutomationQueueSelection(queueSelectionRef.current, key, entry, selected);
+    persistQueueSelection(selection);
+  }
+  async function handleClearQueue(): Promise<void> {
+    if (automationActive || preparingKey !== null || isStartingQueue || payloadSettingsLoading || isChangingPayloadSetting) return;
+    try {
+      await clearQueueSelection();
+    } catch {
+      setError("Could not clear the stored activity queue.");
+    }
+  }
 
-    setStartingKey(key);
+  async function handlePrepare(activity: ActivityCard): Promise<void> {
+    if (automationActive || preparingKey !== null || isStartingQueue || payloadSettingsLoading || isChangingPayloadSetting || !activity.available) return;
+    const preparingActivityKey = createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title);
+    setPreparingKey(preparingActivityKey);
     setError(null);
     setStatus(null);
     try {
-      await browser.storage.session.set({
-        [PathScoreCurrentLessonStorageKey]: {
-          lessonKey,
-          unitName: activity.unitName,
-          lessonName: activity.lessonName,
+      const tab = await getTab();
+      if (typeof tab.id !== "number") {
+        setError("Open the Foundations activity list before preparing an activity.");
+        return;
+      }
+      const freshResult = await scanCurrentTab(tab.id);
+      if (freshResult.kind === "error") {
+        setError("Refresh the curriculum page before preparing this activity.");
+        return;
+      }
+      const freshActivity = freshResult.snapshot.activities.find((candidate) =>
+        candidate.index === activity.index &&
+        candidate.title === activity.title &&
+        candidate.activityId === activity.activityId
+      );
+      if (freshActivity === undefined) {
+        setError("The selected activity changed. Refresh and try again.");
+        return;
+      }
+      activity = freshActivity;
+      setSnapshot(freshResult.snapshot);
+      const minutes = activityEstimate(activity, estimates);
+      const plan = minutes === null
+        ? null
+        : planActivity(activity, minutes, automationEnabled);
+      if (minutes === null) {
+        setError("Enter a valid target for this activity.");
+        return;
+      }
+      if (plan === null) {
+        setError("Recorded time is unavailable for this activity. Refresh before preparing it.");
+        return;
+      }
+      if (!canPrepareTarget(activity, plan, payloadModificationEnabled, automationEnabled)) {
+        if (automationEnabled) {
+          setError("Auto-completion needs an exact activity identity. Refresh the curriculum page and try again.");
+          return;
+        }
+        if (activity.activityId === null || activity.trackingIdentity === null) {
+          setError("This activity has no canonical identity. Refresh the curriculum page before preparing a top-up.");
+        } else {
+          setError(`The remaining addition exceeds the ${MaximumIntentAdditionMs / 60_000}-minute preparation limit. Choose a smaller cumulative target.`);
+        }
+        return;
+      }
+      const automationQueue = automationEnabled
+        ? queueSelectionRef.current
+          .filter((entry) => entry.key !== preparingActivityKey)
+          .map((entry) => entry.item)
+        : [];
+      let payloadTarget: PathScoreTimingTarget | null = null;
+      if (
+        activityMode === "top-up" &&
+        plan.plannedArtificialAdditionMs !== 0
+      ) {
+        payloadTarget = {
+          lessonKey: createLessonKey(activity.courseId, activity.unitName, activity.lessonName),
+          activityId: activity.activityId as string,
+          identity: activity.trackingIdentity as NonNullable<ActivityCard["trackingIdentity"]>,
+          targetTotalTimeMs: plan.targetTotalTimeMs,
+          intentId: crypto.randomUUID(),
+          expiresAt: Date.now() + 15 * 60_000,
+        };
+      }
+      const automationTarget: AutomationTarget | null = automationEnabled
+        ? {
+          activityId: activity.activityId!,
+          identity: activity.trackingIdentity!,
+          targetTotalTimeMs: plan.targetTotalTimeMs,
+          intentId: crypto.randomUUID(),
+          expiresAt: Date.now() + 15 * 60_000,
+        }
+        : null;
+      const result = await prepareActivity(activity, payloadTarget, automationTarget, automationQueue, tab.id);
+      if (result !== "prepared") {
+        if (typeof result === "object") setError(result.error);
+        else if (result === "request-unavailable") setError("Could not clear the previous activity request. Refresh and prepare again.");
+        else if (result === "automation-running") setError("Activity automation is using this tab. Stop it before preparing another activity.");
+        else if (result === "validation-running") setError("Wait for manual validation to finish before preparing an activity.");
+        else if (result === "unavailable") setError("This activity is no longer available. Refresh the catalog and try again.");
+        else if (result === "hook-unavailable") setError("The Rosetta page hook is unavailable or stale. Reload the extension, refresh the Rosetta page, then prepare again.");
+        else if (result === "mode-conflict") setError("Top-up and auto-completion were both selected. Switch both off, then enable only auto-completion and prepare again.");
+        else if (result === "target-unavailable") setError("The prepared target has no matching activity identity. Refresh the curriculum and select the activity again.");
+        else setError("This activity is stale. Refresh the catalog and try again.");
+        return;
+      }
+      try {
+        await browser.storage.session.set({
+          [activityContextKey(tab.id)]: {
+            lessonKey: createLessonKey(activity.courseId, activity.unitName, activity.lessonName),
+            activityId: activity.activityId,
+            unitName: activity.unitName,
+            lessonName: activity.lessonName,
+            previousActivityTitle: activity.title,
+            targetTotalTimeMs: automationEnabled ? plan.targetTotalTimeMs : payloadTarget?.targetTotalTimeMs ?? null,
+          },
+        });
+      } catch {
+        setError("The activity is prepared, but its local context could not be saved.");
+      }
+      if (automationEnabled) {
+        try {
+          await clearQueueSelection();
+        } catch {
+          setError("The activity is prepared, but the popup queue could not be cleared.");
+        }
+      }
+      const queuedAfter = automationQueue.length > 0 ? ` · ${automationQueue.length} queued after it` : "";
+      let preparedStatus = `Opening “${activity.title}”`;
+      if (automationEnabled) preparedStatus = `Starting “${activity.title}”${queuedAfter}`;
+      else if (payloadTarget !== null && activity.recordedTimeStatus === "not-recorded") {
+        preparedStatus = `Opening “${activity.title}” · top-up begins after its first save`;
+      }
+      setStatus(preparedStatus);
+    } catch (cause) {
+      setError(asErrorMessage(cause, "Could not prepare this activity."));
+    } finally {
+      setPreparingKey(null);
+    }
+  }
+  async function handleStartQueue(): Promise<void> {
+    const selection = queueSelectionRef.current;
+    if (
+      !automationEnabled || selection.length === 0 || automationActive || preparingKey !== null ||
+      isStartingQueue || payloadSettingsLoading || isChangingPayloadSetting
+    ) return;
+    setIsStartingQueue(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const tab = await getTab();
+      if (typeof tab.id !== "number") throw new Error("Open a Rosetta Foundations page to start the queue.");
+      const execution = await browser.scripting.executeScript({
+        target: { tabId: tab.id },
+        world: "MAIN",
+        args: [AutomationHookKey, JSON.stringify(selection.map((entry) => entry.item))],
+        func: (hookKey: string, serializedItems: string): StartQueuePageResult => {
+          const hooks = globalThis as unknown as Record<string, unknown>;
+          const hook = hooks[hookKey] as { startQueue?: unknown } | undefined;
+          if (hook === undefined || typeof hook.startQueue !== "function") {
+            return {
+              ok: false,
+              error: "The Rosetta page hook is unavailable or stale. Reload the extension, refresh the Rosetta page, then try again.",
+            };
+          }
+          try {
+            const startQueue = hook.startQueue as (items: string) => void;
+            startQueue.call(hook, serializedItems);
+            return { ok: true };
+          } catch (cause) {
+            return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+          }
         },
       });
-    } catch {
-      setError("Could not save lesson counter context; the activity was not started.");
-      setStartingKey(null);
-      return;
+      const result = execution[0]?.result as StartQueuePageResult | undefined;
+      if (result === undefined || typeof result !== "object" || result === null || typeof result.ok !== "boolean") {
+        setError("The Rosetta page hook is unavailable or stale. Reload the extension, refresh the Rosetta page, then try again.");
+        return;
+      }
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      try {
+        await clearQueueSelection();
+      } catch {
+        setError("The queue started, but the popup queue could not be cleared.");
+        return;
+      }
+      const rest = selection.length - 1;
+      setStatus(`Starting “${selection[0].item.title}”${rest > 0 ? ` · ${rest} queued after it` : ""}`);
+    } catch (cause) {
+      setError(asErrorMessage(cause, "Could not start the activity queue."));
+    } finally {
+      setIsStartingQueue(false);
     }
-
-    const result = await startActivity(
-      activity,
-      payloadModificationEnabled,
-      payloadTarget,
-    );
-    setStartingKey(null);
-    if (result === "started") {
-      setStatus(
-        payloadModificationEnabled
-          ? `Started “${activity.title}”. The first path_score for this activity will use the adjusted time.`
-          : `Started “${activity.title}” with normal tracking payloads.`,
-      );
-      return;
-    }
-    if (result === "unavailable") {
-      setError("This activity is no longer available. Refresh the catalog and try again.");
-      return;
-    }
-    if (result === "payload-unavailable") {
-      setError("Could not prepare payload timing in this tab; the activity was not started.");
-      return;
-    }
-    setError("This activity is stale. Refresh the catalog and try again.");
   }
-  const timingPlan = snapshot === null
-    ? null
-    : getLessonTimingPlan(snapshot, estimates);
+
+  const controlsBusy = automationActive || preparingKey !== null || isStartingQueue ||
+    payloadSettingsLoading || isChangingPayloadSetting;
+  const canStartQueue = automationEnabled && queueSelection.length > 0 && !controlsBusy;
+  const queueSelectionKeys = new Set<string>();
+  for (const entry of queueSelection) queueSelectionKeys.add(entry.key);
+  const activitiesByKey = new Map<string, ActivityCard>();
+  for (const activity of snapshot?.activities ?? []) {
+    activitiesByKey.set(createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title), activity);
+  }
+  const limitMinutes = MaximumIntentAdditionMs / 60_000;
+
+  function queueEntryWaitMs(entry: AutomationQueueSelectionEntry): number {
+    const activity = activitiesByKey.get(entry.key);
+    if (activity === undefined) return queuedWaitMs(entry.item);
+    const recorded = activity.recordedTimeStatus === "recorded" ? activity.recordedTimeMs ?? 0 : 0;
+    return Math.max(0, entry.item.targetTotalTimeMs - recorded);
+  }
+  const queueTotalMs = queueSelection.reduce((total, entry) => total + queueEntryWaitMs(entry), 0);
+
+  function selectMode(mode: ActivityMode): void {
+    if (mode === activityMode) return;
+    void handleModeToggle(mode === "off" ? activityMode as Exclude<ActivityMode, "off"> : mode);
+  }
+
+  let modeHint = "Opens activities without changing their time.";
+  if (payloadModificationEnabled) modeHint = `Adds the missing time to native saves (up to ${limitMinutes} min).`;
+  if (automationEnabled) modeHint = "Waits the missing time in real time, completes exercises, then advances.";
+  if (automationActive) modeHint = "Mode is locked while a run is active.";
 
   return (
-    <section className="curriculum-panel">
-      <header className="curriculum-header">
-        <h2>Rosetta Foundations activities</h2>
-        <button type="button" onClick={() => void refreshCatalog()} disabled={isLoading}>
-          {isLoading ? "Refreshing…" : "Refresh"}
-        </button>
-      </header>
-      <div className="payload-controls">
-        <button
-          type="button"
-          className="payload-toggle"
-          disabled={payloadSettingsLoading || isChangingPayloadSetting}
-          onClick={() => void handlePayloadToggle()}
-        >
-          {payloadSettingsLoading
-            ? "Loading…"
-            : payloadModificationEnabled
-            ? "Disable payload modification"
-            : "Enable payload modification"}
-        </button>
-        {snapshot !== null && (
-          <span className="curriculum-status">
-            Modified delta_time requests sent through this lesson: {snapshot.deltaTimesSent}
-          </span>
+    <>
+      <section className="card lesson-card">
+        <div className="lesson-bar">
+          <div className="lesson-title">
+            {snapshot !== null ? (
+              <>
+                <span className="eyebrow">{snapshot.unitName}</span>
+                <h2>{snapshot.lessonName}</h2>
+              </>
+            ) : previousLessonProgress !== null ? (
+              <>
+                <span className="eyebrow">{previousLessonProgress.unitName} · {previousLessonProgress.lessonName}</span>
+                <h2>{previousLessonProgress.previousActivityTitle ?? "In an activity"}</h2>
+              </>
+            ) : (
+              <>
+                <span className="eyebrow">Foundations</span>
+                <h2>{isLoading ? "Reading lesson…" : "No lesson detected"}</h2>
+              </>
+            )}
+          </div>
+          <button type="button" className="icon-btn" title="Refresh activities" aria-label="Refresh activities"
+            onClick={() => void refreshCatalog()} disabled={isLoading}>
+            <span className={isLoading ? "spin" : undefined} aria-hidden="true">↻</span>
+          </button>
+        </div>
+
+        {snapshot?.recordedTotals != null && (
+          <dl className="saved-totals" title="Sum of the time Rosetta has saved (total_time)">
+            <div><dt>Lesson</dt><dd>{formatRecordedTime(snapshot.recordedTotals.lessonMs)}</dd></div>
+            <div><dt>Unit</dt><dd>{formatRecordedTime(snapshot.recordedTotals.unitMs)}</dd></div>
+            <div><dt>Course</dt><dd>{formatRecordedTime(snapshot.recordedTotals.courseMs)}</dd></div>
+          </dl>
         )}
-        {snapshot === null && previousLessonProgress !== null && (
-          <span className="curriculum-status">
-            Modified delta_time requests sent through {previousLessonProgress.unitName} · {previousLessonProgress.lessonName}: {previousLessonProgress.deltaTimesSent}
-          </span>
+        <div className="segmented" role="radiogroup" aria-label="Activity mode">
+          {([["off", "Normal"], ["top-up", "Top-up"], ["automation", "Auto"]] as const).map(([mode, label]) => (
+            <button key={mode} type="button" role="radio" aria-checked={activityMode === mode}
+              className={activityMode === mode ? "active" : undefined}
+              disabled={controlsBusy} onClick={() => selectMode(mode)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="hint">{payloadSettingsLoading ? "Loading…" : modeHint}</p>
+
+        {previousLessonProgress !== null && snapshot === null && error === null && (
+          <p className="hint">
+            {previousLessonProgress.targetTotalTimeMs !== null && <>Target {formatRecordedTime(previousLessonProgress.targetTotalTimeMs)} · </>}
+            Return to the lesson to see its activities.
+          </p>
         )}
-      </div>
-      <p className="curriculum-status">
-        Scanning and starting activities stay manual. Payload changes are opt-in; path_step_score requests are unchanged.
-      </p>
-      {snapshot !== null && (
-        <p className="curriculum-status">
-          Showing only the currently selected unit and lesson: {snapshot.unitName} · {snapshot.lessonName}.
+      </section>
+
+      {status !== null && <p className="callout callout-info" role="status">{status}</p>}
+      {error !== null && (
+        <p className="callout callout-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="icon-btn icon-btn-sm" aria-label="Dismiss" onClick={() => setError(null)}>×</button>
         </p>
       )}
-      {payloadModificationEnabled && snapshot !== null && timingPlan !== null && (
-        <p className="curriculum-status" role="note">
-          {timingPlan.availableActivityCount === 0
-            ? "No available activities to time."
-            : timingPlan.missingEstimateCount > 0
-            ? `Add estimates for ${timingPlan.missingEstimateCount} available activities before starting with payload changes.`
-            : timingPlan.perActivityMs === null
-            ? "The available activity times could not be combined."
-            : `Lesson estimate: ${timingPlan.totalMinutes.toFixed(2)} min across ${timingPlan.availableActivityCount} available activities; each path_score gets about ${(timingPlan.perActivityMs / 60_000).toFixed(2)} min (±5%).`}
-        </p>
-      )}
-      {status !== null && <p className="curriculum-status" role="status">{status}</p>}
-      {error !== null && <p className="curriculum-error" role="alert">{error}</p>}
-      {snapshot !== null && snapshot.activities.length === 0 && (
-        <p className="curriculum-status">No activities were found for the selected lesson.</p>
-      )}
-      {snapshot !== null && snapshot.activities.length > 0 && (
-        <div className="activity-list">
-          {snapshot.activities.map((activity) => {
-            const key = createActivityKey(
-              activity.courseId,
-              activity.unitName,
-              activity.lessonName,
-              activity.index,
-              activity.title,
-            );
-            const estimate = estimates[key] ?? "";
-            const hasEstimate = getActivityEstimateMinutes(activity, estimates) !== null;
-            const timingReady = !payloadModificationEnabled ||
-              (timingPlan !== null &&
-                timingPlan.availableActivityCount > 0 &&
-                timingPlan.missingEstimateCount === 0 &&
-                timingPlan.perActivityMs !== null);
-            const canStart = activity.available && hasEstimate && timingReady &&
-              !payloadSettingsLoading &&
-              !isChangingPayloadSetting;
-            let startLabel = activity.available ? "Start" : "Unavailable";
-            if (startingKey === key) startLabel = "Starting…";
-            return (
-              <article className="activity-card" key={key}>
-                <h3>{activity.title}</h3>
-                <p className="activity-duration">
-                  {activity.recommendedMinutes === null
-                    ? "No recommended time"
-                    : `${activity.recommendedMinutes} minutes recommended`}
-                </p>
-                {activity.recommendedMinutes === null && (
-                  <label className="activity-estimate">
-                    Estimate (minutes)
-                    <input
-                      type="number"
-                      min={ManualMinutesMin}
-                      max={ManualMinutesMax}
-                      step={1}
-                      value={estimate}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setEstimates((current) => ({ ...current, [key]: value }));
-                        saveEstimate(key, value);
-                      }}
-                      aria-label={`Estimated minutes for ${activity.title}`}
-                    />
-                  </label>
-                )}
-                <button
-                  type="button"
-                  className="activity-start"
-                  disabled={!canStart || startingKey === key}
-                  onClick={() => void handleStart(activity)}
-                >
-                  {startLabel}
+
+      {automationEnabled && (
+        <section className="card queue-card">
+          <div className="section-head">
+            <h3>Queue</h3>
+            {queueSelection.length > 0 && (
+              <span className="muted">{queueSelection.length} {queueSelection.length === 1 ? "activity" : "activities"} · ≈ {formatRecordedTime(queueTotalMs)}</span>
+            )}
+          </div>
+          {queueSelection.length === 0 ? (
+            <p className="hint">Press + on activities to queue them, or Run one directly.</p>
+          ) : (
+            <>
+              <ol className="queue-list">
+                {queueSelection.map((entry, position) => (
+                  <li key={entry.key}>
+                    <span className="queue-index">{position + 1}</span>
+                    <span className="queue-text">
+                      <span className="queue-title">{entry.item.title}</span>
+                      <span className="muted">{entry.lessonLabel}</span>
+                    </span>
+                    <span className="queue-time">{formatRecordedTime(queueEntryWaitMs(entry))}</span>
+                    <button type="button" className="icon-btn icon-btn-sm" aria-label={`Remove ${entry.item.title} from queue`}
+                      disabled={controlsBusy} onClick={() => {
+                        persistQueueSelection(updateAutomationQueueSelection(queueSelectionRef.current, entry.key, null, false));
+                      }}>×</button>
+                  </li>
+                ))}
+              </ol>
+              <div className="button-row">
+                <button type="button" className="btn-ghost" disabled={controlsBusy} onClick={() => void handleClearQueue()}>Clear</button>
+                <button type="button" className="btn-primary grow" disabled={!canStartQueue} onClick={() => void handleStartQueue()}>
+                  {isStartingQueue ? "Starting…" : `▶ Start queue`}
                 </button>
-              </article>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {snapshot !== null && snapshot.activities.length === 0 && <p className="empty">No activities in this lesson.</p>}
+      {snapshot !== null && snapshot.activities.length > 0 && (
+        <ul className="activity-list">
+          {snapshot.activities.map((activity, position) => {
+            const key = createActivityKey(activity.courseId, activity.unitName, activity.lessonName, activity.index, activity.title);
+            const estimate = activityEstimateText(activity, estimates);
+            const minutes = activityEstimate(activity, estimates);
+            const plan = minutes === null ? null : planActivity(activity, minutes, automationEnabled);
+            const planned = plan?.plannedArtificialAdditionMs ?? null;
+            const timingReady = canPrepareTarget(activity, plan, payloadModificationEnabled, automationEnabled);
+            const canPrepare = activity.available && minutes !== null && timingReady && !controlsBusy;
+            const queued = queueSelectionKeys.has(key);
+
+            let logged = "Time unknown";
+            if (activity.recordedTimeStatus === "recorded") logged = `${formatRecordedTime(activity.recordedTimeMs)} logged`;
+            else if (activity.recordedTimeStatus === "not-recorded") logged = "Not started";
+
+            let chip: { text: string; tone: "ok" | "warn" | "muted" } | null = null;
+            if (minutes === null) chip = { text: "Invalid target", tone: "warn" };
+            else if (planned === 0) chip = { text: "Target met", tone: "ok" };
+            else if (planned !== null) {
+              chip = payloadModificationEnabled && planned > MaximumIntentAdditionMs
+                ? { text: `Over ${limitMinutes} min limit`, tone: "warn" }
+                : { text: `${formatRecordedTime(planned)} left`, tone: "muted" };
+            } else if (plan !== null && plan.targetTotalTimeMs > MaximumIntentAdditionMs && payloadModificationEnabled) {
+              chip = { text: `Over ${limitMinutes} min limit`, tone: "warn" };
+            } else if (activity.recordedTimeStatus === "not-recorded") chip = { text: "Baseline on first save", tone: "muted" };
+
+            const progress = minutes !== null && activity.recordedTimeStatus === "recorded" && activity.recordedTimeMs !== null
+              ? Math.min(100, (activity.recordedTimeMs / (minutes * 60_000)) * 100)
+              : 0;
+
+            let actionLabel = automationEnabled ? "Run" : "Open";
+            if (!activity.available) actionLabel = "Locked";
+            if (preparingKey === key) actionLabel = "…";
+
+            return (
+              <li className={`activity${queued ? " is-queued" : ""}${activity.available ? "" : " is-locked"}`} key={key}>
+                <div className="activity-main">
+                  <span className="activity-title"><span className="muted">{position + 1}.</span> {activity.title}</span>
+                  <span className="activity-meta">
+                    <span>{logged}</span>
+                    {chip !== null && <span className={`chip chip-${chip.tone}`}>{chip.text}</span>}
+                  </span>
+                  <span className="bar" aria-hidden="true"><span style={{ width: `${progress}%` }} /></span>
+                </div>
+                <label className="minutes" title={activity.recommendedMinutes === null ? "Target minutes" : `Target minutes (suggested ${activity.recommendedMinutes})`}>
+                  <input type="number" min={ManualMinutesMin} max={ManualMinutesMax} step={1} value={estimate}
+                    placeholder={activity.recommendedMinutes === null ? "—" : String(activity.recommendedMinutes)}
+                    onChange={(event) => { const value = event.target.value; setEstimates((current) => ({ ...current, [key]: value })); saveEstimate(key, value); }}
+                    aria-label={`Target minutes for ${activity.title}`} />
+                  <span>min</span>
+                </label>
+                {automationEnabled && (
+                  <button type="button" className={`icon-btn${queued ? " is-on" : ""}`} aria-pressed={queued}
+                    title={queued ? "Remove from queue" : "Add to queue"} aria-label={`${queued ? "Remove from" : "Add to"} queue: ${activity.title}`}
+                    disabled={queued ? controlsBusy : !canPrepare}
+                    onClick={() => toggleQueueItem(activity, key, !queued)}>
+                    {queued ? "✓" : "+"}
+                  </button>
+                )}
+                <button type="button" className="btn-primary btn-sm" disabled={!canPrepare || preparingKey === key}
+                  title={automationEnabled ? "Open and auto-complete this activity" : "Open this activity"}
+                  onClick={() => void handlePrepare(activity)}>
+                  {actionLabel}
+                </button>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
-    </section>
+    </>
   );
 }
