@@ -37,12 +37,9 @@
   - [Chrome-based browsers](#chrome-based-browsers)
   - [Firefox](#firefox-based-browsers)
 - [How to use](#how-to-use)
-  - [Adding time](#adding-time)
-    - [Foundations](#adding-time-in-foundations)
-    - [Fluency builder](#adding-time-in-fluency-builder)
-  - [Validating lesson](#validating-lesson)
-    - [Foundations](#validating-lesson-in-foundations)
-    - [Fluency builder](#validating-lesson-in-fluency-builder)
+  - [Activity targets](#activity-targets)
+  - [Paced activity automation](#paced-activity-automation)
+  - [Validating an activity](#validating-an-activity)
 - [Tracking diagnostics](#tracking-diagnostics-and-curriculum-timing)
 - [Development](#development)
   - [Prerequisites](#prerequisites)
@@ -51,8 +48,9 @@
 
 ## Introduction
 
-RosettaStonks is a browser extension that allows one to add time and validate
-lessons on rosetta stone learning language platform.
+RosettaStonks is a browser extension for viewing activity time, preparing
+explicit time top-ups, validating activities, and pacing exercise completion in
+Rosetta Stone Foundations.
 
 > RosettaStonks, and your rosetta stone goes stonks.
 
@@ -98,64 +96,152 @@ Temporary add-ons are removed when Firefox closes.
 
 ## How to use
 
-### Adding time
+### Activity targets
 
-#### Adding time in Foundations
+The popup supports **Foundations only**. Open its curriculum page and click
+**Refresh**. Each activity separates its suggested duration, editable target,
+server-recorded cumulative time, and remaining time to distribute.
 
-To add time on `foundations` product, you need to go to your exercises, and
-click ignore or resolve one question at least. Once this is done, a time field
-should appear on the extension page on which you can add your time.
+The target is cumulative, not extra time: a 30-minute target with 8 minutes
+already recorded needs 22 more minutes. An activity already above its target
+needs no artificial addition. Targets use that activity's own estimate, not an
+average across the lesson.
 
-#### Adding time in Fluency builder
+Timing changes are opt-in. Enabling the top-up toggle only enables the
+preference; it does not prepare an activity. Select the intended activity and
+click **Prepare activity**. After preparation succeeds, the extension clicks that
+card's native Start button to open it. If preparation fails, the activity stays
+closed and the popup shows the error. If the selected activity has no recorded
+server row yet, its first native save
+establishes the readable baseline in the same pass; no time is pretended or
+credited before that save. If the Rosetta page hook is missing or stale, reload
+the extension, refresh the Rosetta page, and prepare again.
+The extension re-reads its exact server record before deciding whether any addition is needed. Top-up preparation does not answer questions or advance the lesson automatically.
 
-To add time on `fluency builder` product, you need to go to your exercises, and
-answer at least one exercise. If the add time field does not appear, it means
-that no time request was caught, you need to refresh the question and answer it
-once again. To have the time added, you need to finish the lesson you used to
-add time.
+### Paced activity automation
 
-_Note: If you don't see the add time field, it means that the actions you took
-on Rosetta stone website did not lead to adding legitimate time, and therefore,
-you need to answer other questions._
+Enable **auto-completion** beside the top-up setting, set an activity card's
+cumulative **Target minutes**, and click **Prepare activity**. The matching
+activity opens automatically through its native Start button, continuing existing
+progress rather than restarting. Auto-completion chooses **Continue without voice
+functions** when microphone access is blocked, waits for startup loading to finish,
+then begins. It never grants microphone access or dismisses unrelated dialogs.
+No separate duration or Start button is needed.
+Enabling either mode disables the other and clears old preparations. A toggle
+alone never starts an activity.
 
-### Validating lesson
+Auto-completion needs an exact activity identity and a readable tracking response.
+At startup it re-reads the server total: a 30-minute target with 8 minutes already
+recorded needs about 22 minutes of real waiting. A missing server row counts as zero,
+so the first native save creates it. A reached target starts no timed work.
+Preparations expire after 15 minutes if not started.
 
-#### Validating lesson in Foundations
+In auto-completion mode, use **Add to queue** on available activities across
+lessons and units; selections run in click order and remain selected when you
+return to those lessons. The queue lists each activity and its lesson, with
+**Remove** controls and a **Clear queue** action. **Start queue** opens the
+first activity directly from any Rosetta Foundations curriculum page or from
+an activity page that is not running. Preparing an individual activity runs it
+first, followed by the remaining queued activities. When an activity completes,
+the next queued activity opens automatically. Each activity continues existing
+progress rather than restarting it. Only activities you explicitly queued are
+started automatically.
+Remaining time is weighted by question count across the current and remaining
+exercise groups. Voice (speech) exercises are validated without waiting; their time goes to the other exercises.
+After each native save, completion and elapsed time are read
+back from the server and the next wait is recalculated from the remaining gap.
+The current activity stops when its target is reached; it never forces an extra
+catch-up save. An unmet target is reported as a failure and stops the queue.
+Using **Stop** also stops the queue, and neither Stop nor failure starts another
+activity. An activity whose target is already reached can still be queued: it
+finishes after its server total is checked and then advances to the next item.
 
-To validate a lesson, one needs to start a lesson, and go through all of the
-questions through the `ignore` button on the bottom right. Once all the
-questions have been seen, clicking the `validate lesson` button should validate
-the lesson. If not, go back to your home page, click on the same lesson, it
-should ask you `Do you want to continue or reset ?`, you can choose both, and
-validate lesson again until it works. It should work after 3/4 times maximum.
+The activity can keep running in an unfocused or minimized Rosetta window, with
+the popup closed. While running or saving, the extension suppresses Rosetta's
+visibility pause and protects that tab from automatic discarding. These
+protections are released on Pause, Stop, completion, failure, or navigation,
+without focusing the window.
+Browser timer throttling may delay saves; only real native elapsed time is used.
+The browser must stay open and the computer awake; a forcibly frozen tab or
+browser/OS suspension can still interrupt execution.
+Reloading or navigating away stops the run without automatic resumption. Manual validation and top-up
+preparation are unavailable during a run. Native time and heartbeats are not
+rewritten. Catalyst credit is not guaranteed.
 
-#### Validating lesson in Fluency builder
+Use automation only when authorized to complete the selected activity and
+modify its learning records.
 
-Right now, the validate lesson feature is not available on rosetta stonks.
+### Validating an activity
+
+Go through the activity's exercises on Rosetta Stone, then use **Validate current
+activity**. Once accepted, validation runs in the background; the popup can be
+closed and reopened to see its running, saved, or failed status. Validation
+finishes pending timing, saves only changed question scores with one-second
+spacing, and verifies both questions and matching activity completion without
+adding time. The bound activity or its curriculum page reloads only after
+successful read-back. Navigating to a different activity stops the job.
 
 ## Tracking diagnostics and curriculum timing
 
-The popup records a bounded, session-only log of Foundations `path_scores` and
-`path_step_scores` requests, with timestamps, IDs when present, observed
-`delta_time`, scores, HTTP status, summaries, and JSON/CSV export.
+The activity cards display cumulative time from Rosetta Stone's tracking API,
+matched by the activity's canonical course, unit, content lesson, type, and
+occurrence. Duplicate activity titles are not used as identifiers. The course,
+unit, and shown-lesson counters cap each matching stored row at its recommended
+duration when known; an unknown recommendation leaves that row uncapped. This is
+display-only: the card's raw recorded time and Rosetta's saved activity time are
+unchanged. The suggested estimate can still be shown when Rosetta hides it after
+progress starts.
 
-The curriculum panel lists activities in the selected lesson and reads their
-visible recommended times. Enter and validate whole-minute estimates where a
-time is missing. Scanning and starting remain explicit user actions; the
-extension does not answer exercises or start them automatically.
+**No recorded time** means the server returned no matching record;
+**Unavailable** means the value could not be read reliably. A missing record is
+not treated as a verified zero for top-up: a normal Rosetta save must establish a
+readable baseline before artificial credit is considered. Auto-completion instead
+counts a missing record as zero.
 
-Timing payload modification is off by default. When enabled, every available
-activity needs a recommended or manual estimate. Each explicit **Start**
-assigns that activity the lesson's estimated total divided equally among
-available activities, varied independently by ±5%. The first `path_score` for
-an activity is sent immediately with only `delta_time` changed, and the page
-receives its real server response. Later `path_score` requests during that page
-lifetime reuse the cached response instead of reaching the server again;
-`path_step_scores` are unchanged. After a page reload, requests pass through
-normally if the real response cache is no longer available. The popup counter
-reports modified `delta_time` requests sent through the selected lesson.
-Disabling the option lets subsequent requests, including retries, pass through
-normally.
+Prepared top-ups use fresh server totals and preserve the page's legitimate
+score, completion fields, and real native elapsed time. The remaining amount is
+distributed on the first positively timed native save in each distinct exercise
+group, weighted by that group's question count. Moving through exercises still
+counts when Rosetta leaves the answer counters at zero. Zero-time initialization
+and repeated saves in the same group receive no second artificial share. Each
+modified delta is limited to eight minutes; there is no bulk front-loading or
+extra artificial POST. A failed or
+uncertain write is not immediately retried; a later exercise uses a fresh total
+to reallocate only the uncredited remainder, avoiding double credit when an
+earlier response failed after commit. The conservative per-preparation cap is
+32 minutes.
+An unreadable baseline or malformed or uncorrelated save receives no artificial
+credit; a later exercise can recheck the total. If the activity ends early or its
+last save fails, the target may remain unmet. There is no forced final catch-up.
+
+Repeated preparation is an explicit new request. Its fresh baseline prevents
+adding the target again once it has already been reached. Normal learning time
+continues to be recorded even when the target is exceeded.
+
+The recorded activity total is **not proof of actual study time or Catalyst
+credit**. The Catalyst launchpad's global total is a separate reporting surface;
+the extension does not claim that it has updated merely because an activity
+record changed.
+
+In **Tracking diagnostics → Persisted activity time**, click **Refresh** to read
+the verification results for the active tab. Each result shows the requested time
+and the saved increase for that exact activity, plus any changes to other activity
+totals. **verified** requires an exact match and unchanged totals for the other
+activities; **mismatch** reports a discrepancy. Missing or unreadable totals are
+**unavailable**, not proof of success. Failed writes are **failed**. Verification
+never retries a write. Results are session-only and limited to the latest 50.
+Concurrent learning in another tab can affect the comparison.
+
+The request log retains only the latest 200 entries, so early writes can be
+evicted even after clearing immediately before a lesson. JSON exports use schema
+version 2: they include the bounded request window, canonical scope and tab
+provenance (including extension validation requests with tab ID -1), a
+possible-truncation flag, and fresh timing checks from the active
+Rosetta tab. CSV exports contain requests only. Clearing the request log does
+not delete server activity time or the separate timing checks.
+JSON also includes the active tab's last validation status and failure reason.
+Timing checks include the matched native step ID and native elapsed delta, so a
+verified timing write is not confused with validated exercise completion.
 
 This changes timing data stored by Rosetta Stone. Keep the option disabled
 unless you are authorized to modify the account's learning records. Manual
