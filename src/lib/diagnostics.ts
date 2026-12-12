@@ -128,9 +128,9 @@ export function upsertTrackingEvent(
   );
 
   if (existingIndex >= 0) {
-    const updated = events.slice();
-    updated[existingIndex] = event;
-    return updated.slice(0, limit);
+    const updated = events.slice(0, limit);
+    if (existingIndex < updated.length) updated[existingIndex] = event;
+    return updated;
   }
 
   return [event, ...events].slice(0, limit);

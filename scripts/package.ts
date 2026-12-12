@@ -29,8 +29,8 @@ if (Deno.args.length != 1 || !Object.keys(configs).includes(Deno.args[0])) {
 
 const config = configs[Deno.args[0]];
 
-const result = await esbuild.build({
-  plugins: [...denoPlugins()],
+await esbuild.build({
+  plugins: denoPlugins(),
   bundle: true,
   format: "esm",
   ...config,
